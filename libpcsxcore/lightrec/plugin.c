@@ -824,3 +824,15 @@ R3000Acpu psxRec =
 	lightrec_plugin_apply_config,
 	lightrec_plugin_shutdown,
 };
+
+/* frontend: compile up to max blocks whose compile was deferred (lightrec.c lightrec_defer_max); only while the
+ * emulated CPU isn't running (between retro_run calls, or from the SPU feed during event handling) */
+extern int lightrec_compile_deferred(struct lightrec_state *state, int max);
+extern int lightrec_deferred_pending(void);
+
+int lightrec_plugin_idle_compile(int max)
+{
+	if (!lightrec_state || use_pcsx_interpreter || use_lightrec_interpreter || !lightrec_deferred_pending())
+		return 0;
+	return lightrec_compile_deferred(lightrec_state, max);
+}
