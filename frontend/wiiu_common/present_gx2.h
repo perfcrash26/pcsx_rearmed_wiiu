@@ -1,0 +1,35 @@
+/* pcsx_bench GX2 present, see present_gx2.c */
+#ifndef PRESENT_GX2_H
+#define PRESENT_GX2_H
+#include <stddef.h>
+#include <stdint.h>
+int present_init(void);
+void present_frame(const void *data, unsigned w, unsigned h, size_t pitch, int rgb565);
+int present_stats(char *out, int size, uint64_t window_us);
+void present_shutdown(void);
+/* threaded present (present_core=N) */
+extern uint32_t present_raw_fmt, present_raw_comp;
+int present_thread_start(int core);
+int present_thread_active(void);
+void present_submit_rgb565(const void *data, unsigned w, unsigned h, size_t pitch);
+int present_submit_raw(const void *vram, int vram_ofs, int w, int h, int sstride, const void **rows, int *pitch);
+/* the same copy done by the GPU (GX2 thread), for single-buffered flips: 0 = not taken, copy on the CPU */
+int present_submit_raw_gpu(const void *vram, int vram_ofs, int w, int h, int sstride);
+extern int present_gpu_copy;
+extern volatile uint32_t present_gpu_copies, present_gpu_copy_fallbacks;
+extern int present_gpu_copy_selftest;
+uint64_t present_gpu_copy_ticks(int reset);
+/* zero-copy present of the display rectangle in VRAM (0 = not taken), with the flip's single-buffer tests passed
+ * in (snapshot flips: taken on the GPU thread) */
+int present_submit_vram_f(const void *vram, int vram_ofs, int w, int h, int sstride, int same_buf, int draw2disp);
+extern int present_zc_single;
+extern volatile uint32_t present_zc_single_copies;
+extern int present_zcheck;
+extern volatile uint32_t present_zcheck_draws, present_zcheck_changed;
+extern volatile int present_zcap_req, present_zcap_done;
+extern volatile unsigned present_zcap_w, present_zcap_h;
+extern uint16_t *present_zcap_buf;
+int present_thread_stats(char *out, int size);
+void present_set_status(int run, int nruns, int permille);	/* GamePad progress screen (bench) */
+void present_thread_exit(void);
+#endif
