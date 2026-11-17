@@ -177,10 +177,60 @@ static off_t get_size(FILE *f)
 // cd sector size which is bad for performance.
 // Note that NULL setvbuf() is implemented differently by different libs
 // (newlib mallocs a buffer of given size and glibc ignores size and uses it's own).
+#ifdef HW_WUP
+/* frontend knob cd_preload=1: read the whole image into RAM at open and serve it from an fmemopen stream (no file
+ * system calls during play) */
+int pcsxr_wiiu_cd_preload;
+#include <malloc.h>
+static FILE *wiiu_cd_preload(FILE *f)
+{
+	static void *img;
+	off_t size, got = 0;
+	FILE *m;
+	if (!f || !pcsxr_wiiu_cd_preload)
+		return f;
+	size = get_size(f);
+	if (size <= 4096)	/* a .cue or .toc: leave it */
+		return f;
+	free(img);
+	img = memalign(64, size);
+	if (!img) {
+		SysPrintf("cdriso: preload of %lld bytes: no memory, reading from the card\n", (long long)size);
+		return f;
+	}
+	fseeko(f, 0, SEEK_SET);
+	while (got < size) {
+		size_t n = size - got > 4 * 1024 * 1024 ? 4 * 1024 * 1024 : (size_t)(size - got);
+		if (fread((char *)img + got, 1, n, f) != n)
+			break;
+		got += n;
+	}
+	if (got != size || !(m = fmemopen(img, size, "rb"))) {
+		SysPrintf("cdriso: preload failed at %lld of %lld bytes, reading from the card\n", (long long)got,
+			  (long long)size);
+		free(img);
+		img = NULL;
+		fseeko(f, 0, SEEK_SET);
+		return f;
+	}
+	fclose(f);
+	SysPrintf("cdriso: preloaded %lld bytes into RAM\n", (long long)size);
+	return m;
+}
+#define PRELOAD(f) ((f) = wiiu_cd_preload(f))
+#else
+#define PRELOAD(f) ((void)0)
+#endif
+
 static void set_static_stdio_buffer(FILE *f)
 {
 #if !defined(fopen) // no stdio redirect
+#ifdef HW_WUP
+	// each SD read costs a slow IPC round trip on the Wii U: read 56 sectors at a time
+	static char buf[128 * 1024] __attribute__((aligned(64)));
+#else
 	static char buf[16 * 1024];
+#endif
 	if (f) {
 		int r;
 		errno = 0;
@@ -1612,6 +1662,8 @@ int ISOopen(const char *fname)
 			size_main = get_size(cdHandle);
 		}
 	}
+
+	PRELOAD(cdHandle);	// once, on the final data track handle (the image may be opened twice above)
 
 	// guess whether it is mode1/2048
 	if (cdHandle && cdimg_read_func == cdread_normal && size_main % 2048 == 0) {
