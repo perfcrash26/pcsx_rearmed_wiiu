@@ -422,6 +422,11 @@ static void CrosshairDimensions(int port, struct CrosshairInfo *info) {
    info->size_y = psx_h * (enh_y ? 2 : 1) * (4.0f / 3.0f) / 40.0f;
 }
 
+/* A frontend that converts the colours itself (the Wii U frontends' GX2 present) can take the raw 15-bit
+ * display rows here instead: 2048-byte VRAM lines starting at vram_ofs, sstride bytes apart. It
+ * returns 1 when it took the frame; the conversion into the libretro frame buffer is skipped then. */
+int (*pl_vout_raw_cb)(const void *vram, int vram_ofs, int w, int h, int sstride);
+
 static void vout_flip(const void *vram_, int vram_ofs, int bgr24,
       int x, int y, int w, int h, int dims_changed)
 {
@@ -456,6 +461,8 @@ static void vout_flip(const void *vram_, int vram_ofs, int bgr24,
       h /= 2;
    }
    h = min(h, vout_height);
+   if (pl_vout_raw_cb && !bgr24 && !enhres && pl_vout_raw_cb(vram, vram_ofs, w_blit, h, sstride))
+      goto out;
    dest += x * bytes_pp + y * dstride;
 
    for (h1 = h; h1-- > 0; dest += dstride) {

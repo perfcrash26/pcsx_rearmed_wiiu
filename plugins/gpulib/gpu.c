@@ -298,6 +298,9 @@ static noinline void get_gpu_info(struct psx_gpu *gpu, uint32_t data)
 	// On GCW platform (MIPS), align to 8192 bytes (1 TLB entry) to reduce # of
 	// fills. (Will change this value if it ever gets large page support)
 	#define VRAM_ALIGN 8192
+#elif defined(HW_WUP)
+	// Wii U: the frontend can sample VRAM directly as a GX2 texture, whose base must be 256-byte aligned
+	#define VRAM_ALIGN 256
 #else
 	#define VRAM_ALIGN 64
 #endif
