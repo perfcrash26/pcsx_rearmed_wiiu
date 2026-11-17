@@ -281,6 +281,11 @@ static const unsigned short *rl2blk(int *blk, const unsigned short *mdec_rl) {
 		if (i == 2) iqtab = iq_y;
 
 		rl = SWAP16(*mdec_rl); mdec_rl++;
+		// an end code where a DC is expected is skipped (hw/Mednafen): encoders put one after
+		// full 64-coefficient blocks too (bounded so stream padding can't run far)
+		for (k = 0; rl == MDEC_END_OF_DATA && k < 64; k++) {
+			rl = SWAP16(*mdec_rl); mdec_rl++;
+		}
 		q_scale = RLE_RUN(rl);
 		blk[0] = SCALER(iqtab[0] * RLE_VAL(rl), AAN_EXTRA - 3);
 		for (k = 0, used_col = 0;;) {
@@ -297,6 +302,9 @@ static const unsigned short *rl2blk(int *blk, const unsigned short *mdec_rl) {
 			blk[zscan[k]] = SCALER(RLE_VAL(rl) * iqtab[k] * q_scale, AAN_EXTRA);
 			// keep track of used columns to speed up the idtc
 			used_col |= (zscan[k] > 7) ? 1 << (zscan[k] & 7) : 0;
+			// a block with all 64 coefficients ends without an end code (hw, Mednafen)
+			if (k == 63)
+				break;
 		}
 
 		if (k == 0) used_col = -1;
@@ -460,9 +468,40 @@ void mdecInit(void) {
 	mdec.rl = (u16 *)&psxRegs.ptrs.psxM[0x100000];
 }
 
+// parameters of a table command whose table the CPU writes to MDEC0 instead of sending it by DMA0;
+// those words are table data, not commands
+static u8 cpu_table[128];
+static int cpu_table_words, cpu_table_pos, cpu_table_color;
+
 // command register
 void mdecWrite0(u32 data) {
+	if (cpu_table_words) {
+		int i;
+		for (i = 0; i < 4 && cpu_table_color >= 0; i++)
+			cpu_table[cpu_table_pos * 4 + i] = data >> (i * 8);
+		if (++cpu_table_pos == cpu_table_words) {
+			cpu_table_words = 0;
+			if (cpu_table_color >= 0) {
+				iqtab_init(iq_y, cpu_table);
+				if (cpu_table_color)
+					iqtab_init(iq_uv, cpu_table + 64);
+			}
+		}
+		return;
+	}
 	mdec.reg0 = data;
+	switch (data >> 29) {
+	case 2: // quantization table: 16 words (luminance) or 32 (+ colour)
+		cpu_table_color = data & 1;
+		cpu_table_words = cpu_table_color ? 32 : 16;
+		cpu_table_pos = 0;
+		break;
+	case 3: // IDCT table, 32 words: pcsx uses a fixed IDCT, so consume and drop them
+		cpu_table_color = -1;
+		cpu_table_words = 32;
+		cpu_table_pos = 0;
+		break;
+	}
 }
 
 u32 mdecRead0(void) {
@@ -476,6 +515,7 @@ void mdecWrite1(u32 data) {
 		mdec.reg1 = 0;
 		mdec.pending_dma1.adr = 0;
 		mdec.block_buffer_pos = 0;
+		cpu_table_words = 0;
 	}
 }
 
@@ -493,6 +533,9 @@ void psxDma0(u32 adr, u32 bcr, u32 chcr) {
 		log_unhandled("mdec0: invalid dma %08x\n", chcr);
 		return;
 	}
+
+	/* the table comes by DMA after all */
+	cpu_table_words = 0;
 
 	/* mdec is STP till dma0 is released */
 	mdec.reg1 |= MDEC1_STP;
@@ -661,6 +704,21 @@ void psxDma1(u32 adr, u32 bcr, u32 chcr) {
 	psxRegs.cycle += words * MDEC_BIAS / 4;
 }
 
+/* End of the decode? A single end code followed by more data is the stray end code some encoders put after
+ * a full 64-coefficient block (rl2blk skips it, like the hardware); two or more in a row, or end codes up
+ * to the end of the DMA0 data, end the stream. */
+static int mdec_stream_ended(void)
+{
+	const u16 *p = mdec.rl;
+	int n = 0;
+
+	while (p < mdec.rl_end && SWAP16(*p) == MDEC_END_OF_DATA && n < 2) {
+		p++;
+		n++;
+	}
+	return n >= 2 || (n && p >= mdec.rl_end);
+}
+
 void mdec1Interrupt() {
 	/* Author : gschwind
 	 *
@@ -688,7 +746,7 @@ void mdec1Interrupt() {
 
 	/* MDEC_END_OF_DATA avoids read outside memory */
 	//printf("mdec left %zd, v=%04x\n", mdec.rl_end - mdec.rl, *(mdec.rl));
-	if (mdec.rl >= mdec.rl_end || SWAP16(*(mdec.rl)) == MDEC_END_OF_DATA) {
+	if (mdec.rl >= mdec.rl_end || mdec_stream_ended()) {
 		mdec.reg1 &= ~(MDEC1_STP|MDEC1_BUSY);
 		if (HW_DMA0_CHCR & SWAP32(0x01000000))
 		{
