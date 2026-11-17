@@ -473,6 +473,10 @@ endif # $(PLATFORM) == "libretro"
 
 ifeq "$(USE_RTHREADS)" "1"
 OBJS += frontend/pcsxr-threads.o
+ifneq "$(WIIU_THREAD_OBJS)" ""
+# rthreads passes an (int, char**) entry; wut 1.9.2 declares (int, void*): same ABI
+$(addprefix $(OBJDIR)/,$(WIIU_THREAD_OBJS)): CFLAGS += -UGEKKO -DWIIU -isystem $(DEVKITPRO)/wut/include -Wno-error=incompatible-pointer-types
+endif
 OBJS += deps/libretro-common/features/features_cpu.o
 $(OBJDIR)/frontend/main.o: CFLAGS += -DHAVE_RTHREADS
 INC_LIBRETRO_COMMON := 1

@@ -18,7 +18,25 @@ extern void SysPrintf(const char *fmt, ...);
 
 #ifndef USE_C11_THREADS
 
+#if defined(WIIU)
+/* Cafe OS doesn't move a running thread to another core (Cemu does), so the affinity has to be given
+ * at creation: rthreads creates with AFFINITY_ANY, which pins the thread to the creating core (1). */
+#include <coreinit/thread.h>
+static OSThreadAttributes pcsxr_wiiu_affinity = OS_THREAD_ATTRIB_AFFINITY_ANY;
+/* core of the CD-ROM read-ahead thread (default 0); a frontend may change it before the game loads */
+int pcsxr_wiiu_cdr_core = 0;
+static BOOL pcsxr_wiiu_create_thread(OSThread *t, OSThreadEntryPointFn entry, int32_t argc, void *argv,
+	void *stack, uint32_t size, int32_t prio, OSThreadAttributes attr)
+{
+	(void)attr;
+	return OSCreateThread(t, entry, argc, argv, stack, size, prio, pcsxr_wiiu_affinity);
+}
+#define OSCreateThread pcsxr_wiiu_create_thread
+#endif
 #include "../deps/libretro-common/rthreads/rthreads.c"
+#if defined(WIIU)
+#undef OSCreateThread
+#endif
 #include "features/features_cpu.h"
 
 #define CORE_COUNT() cpu_features_get_core_amount()
@@ -92,7 +110,26 @@ sthread_t *pcsxr_sthread_create(void (*thread_func)(void *),
 	}
 	h->id = ctr_thread;
 #else
+ #if defined(WIIU)
+	/* the emulator runs on core 1: the GPU thread gets core 2, the others core 0 */
+	int core = type == PCSXRT_GPU ? 2 : type == PCSXRT_CDR ? pcsxr_wiiu_cdr_core : 0;
+	if (core < 0 || core > 2)
+		core = 0;
+	pcsxr_wiiu_affinity = OS_THREAD_ATTRIB_AFFINITY_CPU0 << core;
+ #endif
 	h = sthread_create(thread_func, NULL);
+ #if defined(WIIU)
+	pcsxr_wiiu_affinity = OS_THREAD_ATTRIB_AFFINITY_ANY;
+	if (h && (unsigned int)type < (unsigned int)PCSXRT_COUNT)
+	{
+		static const char * const names[PCSXRT_COUNT] = {
+			"pcsxr-cdrom", "pcsxr-drc", "pcsxr-gpu", "pcsxr-spu"
+		};
+		OSSetThreadName(h->id, names[type]);
+		SysPrintf("thread %s on core %d prio %d\n", names[type], core,
+			OSGetThreadPriority(h->id));
+	}
+ #endif
  #if defined(__GLIBC__) || \
     (defined(__ANDROID_API__) && __ANDROID_API__ >= 26)
 	if (h && (unsigned int)type < (unsigned int)PCSXRT_COUNT)
