@@ -38,12 +38,21 @@
 #define FAKECMD_DMA_WRITE     0xddu
 #define FAKECMD_BREAK         0xdcu
 
+/* BARRIER: the producer's ring writes before its pos_added store. RBARRIER: a reader's pos_added load before its
+ * ring reads, and its ring reads before it frees the space (pos_used). x86 keeps that order by
+ * itself; PowerPC (Wii U) reorders loads and stores across cores, so both need a real sync there. */
 #if defined(__aarch64__) || defined(HAVE_ARMV7)
 #define BARRIER() __asm__ __volatile__ ("dmb ishst" ::: "memory")
+#define RBARRIER() __asm__ __volatile__ ("dmb ish" ::: "memory")
 #elif defined(HAVE_ARMV6)
 #define BARRIER() __asm__ __volatile__ ("mcr p15, 0, %0, c7, c10, 5" :: "r"(0) : "memory")
+#define RBARRIER() BARRIER()
+#elif defined(__powerpc__) || defined(__PPC__) || defined(__ppc__)
+#define BARRIER() __asm__ __volatile__ ("sync" ::: "memory")
+#define RBARRIER() BARRIER()
 #else
 #define BARRIER() __asm__ __volatile__ ("" ::: "memory")
+#define RBARRIER() BARRIER()
 #endif
 #define RDPOS(pos_) *(volatile uint32_t *)&(pos_)
 #define WRPOS(pos_, d_) *(volatile uint32_t *)&(pos_) = (d_)
@@ -465,6 +474,7 @@ int gpu_async_try_dma(struct psx_gpu *gpu, const uint32_t *data, int words)
       bad |= !do_add_pos(agpu, data, w / 2, &pos_added);
   }
   assert(!bad); (void)bad;
+  BARRIER();	/* the ring writes before pos_added: not every reader takes the lock */
 
   slock_lock(agpu->lock);
   agpu->pos_added = pos_added;
@@ -515,6 +525,7 @@ static STRHEAD_RET_TYPE gpu_async_thread(void *unused)
     }
 
     len = min(len, AGPU_BUF_LEN - pos);
+    RBARRIER();	/* pos_added read above, then the commands it covers */
     done = renderer_do_cmd_list(agpu->cmd_buffer + pos, len, agpu->ex_regs,
              &cycles_dummy, &cycles_dummy, &cmd);
     renderer_dirty |= done;
@@ -549,6 +560,7 @@ static STRHEAD_RET_TYPE gpu_async_thread(void *unused)
     }
 
     assert(done > 0);
+    RBARRIER();	/* the ring reads before the producer may overwrite them (it reads pos_used without the lock) */
     slock_lock(agpu->lock);
     agpu->pos_used += done;
     switch (agpu->wait_mode) {
