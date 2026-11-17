@@ -43,6 +43,7 @@ int gpu_async_flip_mode;
 #define FAKECMD_SET_INTERLACE 0xdeu
 #define FAKECMD_DMA_WRITE     0xddu
 #define FAKECMD_BREAK         0xdcu
+#define FAKECMD_SNAP          0xdbu
 
 /* BARRIER: the producer's ring writes before its pos_added store. RBARRIER: a reader's pos_added load before its
  * ring reads, and its ring reads before it frees the space (pos_used). x86 keeps that order by
@@ -132,12 +133,25 @@ struct cmd_break
   uint32_t u32s[3];
 };
 
+// flip taken by the GPU thread at its place in the command stream (frontend snapshot/present)
+union cmd_snap
+{
+  uint32_t u32s[4];
+  struct {
+    uint32_t cmd;
+    int32_t ofs;
+    int16_t w, h;
+    int16_t sstride, flags;
+  };
+};
+
 static int noinline do_notify_screen_change(struct psx_gpu *gpu,
     const union cmd_screen_change *cmd);
 static int do_set_interlace(struct psx_gpu *gpu,
     const union cmd_set_interlace *cmd);
 static int do_dma_write(struct psx_gpu *gpu,
     const union cmd_dma_write *cmd, uint32_t pos);
+static int do_snap(struct psx_gpu *gpu, const union cmd_snap *cmd);
 
 static void run_thread_nolock(struct psx_gpu_async *agpu)
 {
@@ -552,6 +566,10 @@ static STRHEAD_RET_TYPE gpu_async_thread(void *unused)
           done += do_dma_write(gpup, list, pos + done);
           renderer_dirty = 0;
           break;
+        case FAKECMD_SNAP:
+          done += do_snap(gpup, list);
+          renderer_dirty = 0;
+          break;
         case FAKECMD_BREAK:
           done += sizeof(struct cmd_break) / 4;
           renderer_flush_queues();
@@ -584,6 +602,51 @@ static STRHEAD_RET_TYPE gpu_async_thread(void *unused)
   }
   slock_unlock(agpu->lock);
   STRHEAD_RETURN();
+}
+
+/* snapshot flips: the emu thread queues the flip instead of waiting for the GPU thread to finish drawing the
+ * displayed area; the GPU thread hands the display to the frontend (gpu_async_snap_cb) when it gets there, after
+ * every earlier command and before any later one. */
+void (*gpu_async_snap_cb)(const void *vram, int ofs, int w, int h, int sstride, int flags);
+unsigned int gpu_async_snaps;
+int gpu_async_snap_depth = 1;
+static uint32_t snap_last_pos;
+static int snap_last_valid;
+static void do_scanout_wait(struct psx_gpu *gpu, int check_ret, uint32_t target);
+
+int gpu_async_queue_snap(struct psx_gpu *gpu, int ofs, int w, int h, int sstride, int flags)
+{
+  struct psx_gpu_async *agpu = gpu->async;
+  union cmd_snap cmd;
+
+  if (!agpu || !gpu_async_snap_cb)
+    return 0;
+  // at most gpu_async_snap_depth flips outstanding (1: the previous one taken first), so a busy GPU thread
+  // doesn't let the emu thread run frames ahead of the picture (the old flip waited for its own frame instead)
+  if (gpu_async_snap_depth > 0 && snap_last_valid &&
+      (int32_t)(RDPOS(agpu->pos_used) - snap_last_pos) <= 0)
+    do_scanout_wait(gpu, 1, snap_last_pos + 1);
+  memset(&cmd, 0, sizeof(cmd));
+  cmd.cmd = HTOLE32(FAKECMD_SNAP << 24);
+  cmd.ofs = ofs;
+  cmd.w = w;
+  cmd.h = h;
+  cmd.sstride = sstride;
+  cmd.flags = flags;
+  do_add_with_wait(agpu, cmd.u32s, sizeof(cmd) / 4);
+  // position of the snap's first word (do_add may have padded the ring's end before it)
+  snap_last_pos = agpu->pos_added - sizeof(cmd) / 4;
+  snap_last_valid = 1;
+  run_thread(agpu);
+  return 1;
+}
+
+static int do_snap(struct psx_gpu *gpu, const union cmd_snap *cmd)
+{
+  renderer_flush_queues();
+  gpu_async_snaps++;
+  gpu_async_snap_cb(gpu->vram, cmd->ofs, cmd->w, cmd->h, cmd->sstride, cmd->flags);
+  return sizeof(*cmd) / 4;
 }
 
 void gpu_async_notify_screen_change(struct psx_gpu *gpu)
@@ -881,6 +944,7 @@ void gpu_async_stop(struct psx_gpu *gpu)
     psx_gpu_async_free(gpu->async);
     gpu->async = NULL;
   }
+  snap_last_valid = 0;
 }
 
 void gpu_async_enable(struct psx_gpu *gpu, int enable)
@@ -898,6 +962,7 @@ void gpu_async_enable(struct psx_gpu *gpu, int enable)
   assert(AGPU_DMA_MAX <= AGPU_BUF_LEN / 2);
 
   agpu = calloc(1, sizeof(*agpu));
+  snap_last_valid = 0;
   if (agpu) {
     agpu->delayed_flip.src_x = -1;
     agpu->delayed_flip.src_y = -1;

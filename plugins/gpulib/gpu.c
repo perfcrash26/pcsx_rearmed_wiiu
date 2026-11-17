@@ -253,6 +253,11 @@ static int check_screen_intersect(struct psx_gpu *gpu, int x, int y, int w, int 
   return !no_intersect;
 }
 
+// writes into the displayed area since the last flip (draws, uploads, VRAM copies): frontend single-buffer test
+static unsigned int display_writes, display_writes_last;
+// display start of the previous flip: a single-buffered game flips the same buffer every frame
+static int last_flip_x = -1, last_flip_y = -1, flip_same_buffer;
+
 static noinline void check_draw_to_display(struct psx_gpu *gpu)
 {
   uint32_t cmd_e3 = gpu->ex_regs[3];
@@ -627,6 +632,7 @@ static void finish_vram_transfer(struct psx_gpu *gpu, int is_read, int is_async)
       gpu->dma_start.x, gpu->dma_start.y, gpu->dma_start.w, gpu->dma_start.h,
       gpu->screen.src_x, gpu->screen.src_y, gpu->screen.hres, gpu->screen.vres, intersect);
     gpu->state.fb_dirty_display_area |= intersect;
+    display_writes += intersect;
     gpu->state.fb_dirty = 1;
     if (!is_async)
       renderer_update_caches(gpu->dma_start.x, gpu->dma_start.y,
@@ -652,6 +658,7 @@ int do_vram_copy_pre(struct psx_gpu *gpu, const uint32_t *params, int *cpu_cycle
 
   intersect = check_screen_intersect(gpu, dx, dy, w, h);
   gpu->state.fb_dirty_display_area |= intersect;
+  display_writes += intersect;
   gpu->state.fb_dirty = 1;
   return 1;
 }
@@ -922,6 +929,7 @@ static noinline int do_cmd_buffer(struct psx_gpu *gpu, uint32_t *data, int count
     check_draw_to_display(gpu);
 
   gpu->state.fb_dirty_display_area |= vram_dirty & gpu->state.draw_display_intersect;
+  display_writes += vram_dirty & gpu->state.draw_display_intersect;
   gpu->state.fb_dirty |= vram_dirty;
 
   return count - pos;
@@ -1093,6 +1101,30 @@ uint32_t GPUreadStatus(void)
   return ret;
 }
 
+/* frontend helper: a 480-line interlaced display that the game also draws into (single-buffered, e.g. Tekken 3 in
+ * game, GT2's start pages), so the display keeps changing after the flip and a present that reads VRAM later shows
+ * half-drawn frames. Progressive double-buffered games (Spyro) also report an overlap for a vblank after each swap
+ * (the drawing area is moved later than the display), so the overlap alone doesn't mean single-buffered. */
+int gpulib_draw_to_display(void)
+{
+  return gpu.state.draw_display_intersect && (gpu.status & PSX_GPU_STATUS_INTERLACE)
+    && (gpu.status & PSX_GPU_STATUS_DHEIGHT);
+}
+
+/* the frame just flipped was itself drawn (at least partly) into the displayed area: the game draws where it shows
+ * (any mode: Tekken 3 480i, FF7's progressive single-buffered scenes), so the next one will most likely do so too */
+int gpulib_display_written(void)
+{
+  return display_writes_last != 0;
+}
+
+/* this flip shows the same VRAM buffer as the previous one, with new content (a flip happens only when the display
+ * area is dirty): the game redraws the buffer it shows. Double-buffered games alternate buffers. */
+int gpulib_flip_same_buffer(void)
+{
+  return flip_same_buffer;
+}
+
 /* frontend helper (pcsx_bench vramdump): VRAM (1024x512, little-endian 15-bit) once the GPU thread caught up */
 const uint16_t *gpulib_vram_synced(void)
 {
@@ -1134,6 +1166,24 @@ long GPUfreeze(uint32_t type, GPUFreeze_t *freeze, uint16_t **vram_ptr)
 
   *vram_ptr = gpu.vram;
   return 1;
+}
+
+unsigned int gpulib_flip_stats[7];
+
+/* snapshot flips (frontend option, async GPU only): GPUupdateLace doesn't wait for the GPU thread; during the
+ * vout_update of such a flip (gpulib_snap_flip set) the frontend queues it with gpulib_queue_snap and the GPU
+ * thread hands it over at its place in the command stream. A frontend that can't queue calls gpulib_sync first. */
+int gpulib_snap_mode, gpulib_snap_flip;
+
+int gpulib_queue_snap(int ofs, int w, int h, int sstride, int flags)
+{
+  return gpu_async_queue_snap(&gpu, ofs, w, h, sstride, flags);
+}
+
+void gpulib_sync(void)
+{
+  if (gpu_async_enabled(&gpu))
+    gpu_async_sync(&gpu);
 }
 
 static void GPUupdateLace(void)
@@ -1187,13 +1237,31 @@ static void GPUupdateLace(void)
   }
 #endif
 
-  if (gpu_async_enabled(&gpu))
+  gpulib_snap_flip = gpulib_snap_mode && gpu_async_enabled(&gpu) && !gpu.frameskip.set &&
+    !(gpu.status & PSX_GPU_STATUS_RGB24) && !gpu.state.enhancement_active;
+  if (gpulib_snap_flip)
+    ;	// the frontend queues the flip (gpulib_queue_snap): no wait for the GPU thread here
+  else if (gpu_async_enabled(&gpu))
     delay_vout_update = gpu_async_sync_scanout(&gpu);
   else
     renderer_flush_queues();
 
+  display_writes_last = display_writes;
+  display_writes = 0;
+  flip_same_buffer = gpu.screen.src_x == last_flip_x && gpu.screen.src_y == last_flip_y;
+  last_flip_x = gpu.screen.src_x;
+  last_flip_y = gpu.screen.src_y;
   if (!delay_vout_update)
     updated = vout_update(&gpu, gpu.screen.src_x, gpu.screen.src_y);
+  gpulib_snap_flip = 0;
+  // frontend diagnostics: flips, and how many showed a buffer the game was drawing into / interlaced modes
+  gpulib_flip_stats[0]++;
+  gpulib_flip_stats[1] += gpu.state.draw_display_intersect;
+  gpulib_flip_stats[2] += !!(gpu.status & PSX_GPU_STATUS_INTERLACE);
+  gpulib_flip_stats[3] += !!(gpu.status & PSX_GPU_STATUS_DHEIGHT);
+  gpulib_flip_stats[4] += gpu.state.old_interlace;
+  gpulib_flip_stats[5] += display_writes_last != 0;
+  gpulib_flip_stats[6] += flip_same_buffer;
   if (gpu.state.enhancement_active && !gpu.state.enhancement_was_active) {
     gpu_async_sync(&gpu);
     renderer_update_caches(0, 0, 1024, 512, 1);
