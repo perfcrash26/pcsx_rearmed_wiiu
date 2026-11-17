@@ -1,0 +1,15 @@
+# Quake II: title (~5400) start -> Start menu (~6500, cross selects): Single Player, New Game, difficulty (Medium);
+# intro cinematic; level from ~15000 with the objectives box: triangle/cross close it; then run forward (up),
+# fire (r1), turn now and then (start pauses, so none after the title)
+6100 6 start
+6800 6 cross
+7300 6 cross
+7800 6 cross
+8300 6 cross
+15400 6 triangle
+15600 6 cross
+15800 6 circle
+repeat 16000 240
+16000 240 up
+16000 120 r1
+16150 30 right

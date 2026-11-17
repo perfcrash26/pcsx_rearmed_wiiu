@@ -1,0 +1,16 @@
+# CTR: menu at ~3400 -> Time Trial (down 1), confirm character/track; race from ~4800: hold cross (accelerate),
+# steer in turns
+3400 6 down
+3450 6 cross
+3500 6 cross
+3560 6 cross
+3620 6 cross
+3680 6 cross
+3740 6 cross
+3800 6 cross
+3860 6 cross
+3920 6 cross
+repeat 4400 240
+4400 240 cross
+4500 30 left
+4650 30 right

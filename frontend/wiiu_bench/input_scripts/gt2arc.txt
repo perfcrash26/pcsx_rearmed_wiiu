@@ -1,0 +1,18 @@
+# Gran Turismo 2 Arcade: Single Player, level, course, car selection (~3000), transmission, race from ~5000;
+# accelerate only (digital steering taps hit the barrier at once): ~20 s at speed, then the first-corner barrier
+600 6 start
+900 6 start
+1200 6 cross
+1500 6 cross
+1800 6 cross
+2100 6 cross
+2400 6 cross
+2700 6 cross
+3000 6 cross
+3300 6 cross
+3600 6 cross
+3900 6 cross
+4200 6 cross
+4500 6 cross
+repeat 5000 120
+5000 110 cross

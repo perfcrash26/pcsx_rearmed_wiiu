@@ -1,0 +1,10 @@
+# Spyro the Dragon (US): title ~2000, START GAME, intro cutscene (skipped with start), Artisans from ~4800; then run
+2200 6 start
+2500 6 cross
+2800 6 start
+3100 6 start
+3400 6 cross
+4000 6 start
+repeat 5000 180
+5000 140 up
+5100 6 cross

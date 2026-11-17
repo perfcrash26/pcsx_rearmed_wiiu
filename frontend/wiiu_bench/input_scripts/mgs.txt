@@ -1,0 +1,12 @@
+# MGS (US: circle confirms): start at the title (~2400) to New Game; circle, circle (Select Game Level: Normal);
+# no-memory-card prompt: left to YES, circle; then circle through the opening/codec, and walk (up) in the game
+2400 6 start
+2520 6 start
+2640 6 start
+2900 6 circle
+3200 6 circle
+3500 6 left
+3600 6 circle
+repeat 5400 240
+5400 6 circle
+5520 100 up

@@ -1,0 +1,17 @@
+# Tony Hawk's Pro Skater 2 (US): intros, start, Career, skater (~2400), goals (~3000), level, the Hangar/Warehouse;
+# then skate forward and ollie
+600 6 start
+900 6 start
+1200 6 start
+1500 6 cross
+1800 6 cross
+2100 6 cross
+2400 6 cross
+2700 6 cross
+3300 6 cross
+3600 6 cross
+3900 6 cross
+4200 6 cross
+repeat 5400 120
+5400 100 up
+5460 10 cross

@@ -1,0 +1,11 @@
+# Tekken 3 (US): title, Arcade, character select, fight from ~2400; then walk in and attack
+600 6 start
+900 6 start
+1200 6 start
+1500 6 cross
+1800 6 cross
+2100 6 cross
+repeat 2400 60
+2400 20 right
+2420 6 square
+2440 6 triangle

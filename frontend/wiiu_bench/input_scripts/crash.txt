@@ -1,0 +1,8 @@
+# Crash Bandicoot (US): title menu ~2000, START GAME, N. Sanity Beach from ~3000; then run forward and jump
+2200 6 start
+2500 6 cross
+2800 6 cross
+3100 6 cross
+repeat 3600 120
+3600 100 up
+3650 6 cross

@@ -1,0 +1,17 @@
+# Driver 2: skip the intros, main menu (Undercover, Take a Ride, ...): Take a Ride, confirm city/car, drive:
+# cross accelerates
+1500 6 start
+1800 6 start
+2100 6 start
+2400 6 start
+2700 6 start
+3700 6 down
+3760 6 cross
+3820 6 cross
+3880 6 cross
+3940 6 cross
+4000 6 cross
+repeat 4600 300
+4600 300 cross
+4700 40 left
+4900 40 right

@@ -1,0 +1,7 @@
+# Final Fantasy VII (US disc 1): NEW GAME at the title (~2400, circle confirms), opening FMV, then the station:
+# talk (circle) and walk
+2600 6 circle
+2900 6 circle
+repeat 3200 120
+3200 6 circle
+3240 60 down
