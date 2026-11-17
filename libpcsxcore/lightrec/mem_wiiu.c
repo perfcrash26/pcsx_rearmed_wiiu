@@ -94,10 +94,15 @@ cleanup_allocations:
 	free(psx_parallel);
 	free(psx_scratch);
 	free(psx_bios);
+	/* psxMemShutdown() calls lightrec_free_mmap() after a failure */
+	psx_mem = psx_parallel = psx_scratch = psx_bios = NULL;
+	psxRegs.ptrs.psxM = NULL;
 	return -1;
 }
 
 void lightrec_free_mmap(void) {
+	if (!psxRegs.ptrs.psxM)
+		return;
 	for (int i = 0; i < 4; i++)
 		wiiu_unmap(psxRegs.ptrs.psxM + 0x200000 * i, 0x200000);
 	wiiu_unmap(psxRegs.ptrs.psxP, 0x10000);
@@ -107,6 +112,8 @@ void lightrec_free_mmap(void) {
 	free(psx_parallel);
 	free(psx_scratch);
 	free(psx_bios);
+	psx_mem = psx_parallel = psx_scratch = psx_bios = NULL;
+	psxRegs.ptrs.psxM = NULL;
 }
 
 void lightrec_code_inv(void *ptr, uint32_t len)
