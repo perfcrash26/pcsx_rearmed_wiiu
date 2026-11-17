@@ -21,6 +21,7 @@
  * Internal PSX counters.
  */
 
+#include "pcsx_prof.h"
 #include "psxcounters.h"
 #include "psxevents.h"
 #include "gpu.h"
@@ -352,6 +353,7 @@ static void scheduleRcntBase(void)
 
 void psxRcntUpdate()
 {
+	BP_SCOPE(BP_EVENT);
     u32 cycle, cycles_passed;
 
     cycle = psxRegs.cycle;

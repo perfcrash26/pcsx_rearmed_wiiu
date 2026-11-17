@@ -23,6 +23,7 @@
  */
 
 #include "psxcommon.h"
+#include "pcsx_prof.h"
 #include "r3000a.h"
 #include "gte.h"
 #include "psxhle.h"
@@ -1026,7 +1027,10 @@ OP(psxCOP1) {
 OP(psxCOP2) {
 	u32 rt = _Rt_, rd = _Rd_, rs = _Rs_;
 	if (rs & 0x10) {
+		BP_ENTER(BP_GTE);
+		BC_INC(BC_GTE_OPS);
 		gteDispatch(&regs_->CP2, code);
+		BP_LEAVE();
 		return;
 	}
 	switch (rs) {
@@ -1124,7 +1128,12 @@ OP(psxHLE) {
 		return;
 	}
 	dloadFlush(regs_);
-	psxHLEt[hleCode]();
+	{
+		BP_ENTER(BP_HLE);
+		BC_INC(BC_HLE_CALLS);
+		psxHLEt[hleCode]();
+		BP_LEAVE();
+	}
 	regs_->branchSeen = R3000A_BRANCH_HLE_RETURN;
 }
 

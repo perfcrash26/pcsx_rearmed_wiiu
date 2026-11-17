@@ -101,10 +101,18 @@ OBJS += libpcsxcore/cdriso.o libpcsxcore/cdrom.o libpcsxcore/cdrom-async.o \
 	libpcsxcore/sio.o libpcsxcore/spu.o libpcsxcore/gpu.o \
 	libpcsxcore/pad.o
 OBJS += libpcsxcore/gte.o libpcsxcore/gte_nf.o libpcsxcore/gte_divider.o
+# profiling (libpcsxcore/pcsx_prof.h): PCSX_PROF=1 buckets, 2 buckets+counters
+OBJS += libpcsxcore/pcsx_prof.o libpcsxcore/pcsx_prof_hooks.o
+ifneq ($(PCSX_PROF),)
+CFLAGS += -DPCSX_PROF=$(PCSX_PROF)
+endif
 ifneq ($(WIIU_CODEGEN),)
 CFLAGS += -DWIIU_CODEGEN=1
 OBJS += libpcsxcore/lightrec/codegen_wiiu.o
 $(OBJDIR)/libpcsxcore/lightrec/codegen_wiiu.o: CFLAGS += -isystem $(DEVKITPRO)/wut/include
+endif
+ifneq ($(PCSX_PROF_OSTICK),)
+CFLAGS += -DPCSX_PROF_OSTICK=1
 endif
 #OBJS += libpcsxcore/disr3000a.o
 

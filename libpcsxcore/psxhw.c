@@ -21,6 +21,7 @@
 * Functions for PSX hardware control.
 */
 
+#include "pcsx_prof.h"
 #include "psxhw.h"
 #include "psxevents.h"
 #include "mdec.h"
@@ -162,6 +163,7 @@ u32 psxHwReadGpuSR(void)
 }
 
 u8 psxHwRead8(psxRegisters *regs, u32 add) {
+	BP_SCOPE(BP_IO); BC_INC(BC_IO_READS);
 	u32 ofs = add & 0xffff;
 	u8 hard;
 
@@ -224,6 +226,7 @@ u8 psxHwRead8(psxRegisters *regs, u32 add) {
 }
 
 u16 psxHwRead16(psxRegisters *regs, u32 add) {
+	BP_SCOPE(BP_IO); BC_INC(BC_IO_READS);
 	u32 ofs = add & 0xffff;
 	u16 hard;
 
@@ -272,6 +275,7 @@ u16 psxHwRead16(psxRegisters *regs, u32 add) {
 }
 
 u32 psxHwRead32(psxRegisters *regs, u32 add) {
+	BP_SCOPE(BP_IO); BC_INC(BC_IO_READS);
 	u32 ofs = add & 0xffff;
 	u32 hard;
 
@@ -313,6 +317,7 @@ u32 psxHwRead32(psxRegisters *regs, u32 add) {
 }
 
 void psxHwWrite8(psxRegisters *regs, u32 add, u32 value) {
+	BP_SCOPE(BP_IO); BC_INC(BC_IO_WRITES);
 	u32 ofs = add & 0xffff;
 	switch (ofs) {
 	case 0x1040: sioWrite8(value); return;
@@ -347,6 +352,7 @@ void psxHwWrite8(psxRegisters *regs, u32 add, u32 value) {
 }
 
 void psxHwWrite16(psxRegisters *regs, u32 add, u32 value) {
+	BP_SCOPE(BP_IO); BC_INC(BC_IO_WRITES);
 	u32 ofs = add & 0xffff;
 	switch (ofs) {
 	case 0x1040: sioWrite8(value); return;
@@ -423,6 +429,7 @@ void psxHwWrite16(psxRegisters *regs, u32 add, u32 value) {
 }
 
 void psxHwWrite32(psxRegisters *regs, u32 add, u32 value) {
+	BP_SCOPE(BP_IO); BC_INC(BC_IO_WRITES);
 	u32 ofs = add & 0xffff;
 	switch (ofs) {
 	case 0x1040: sioWrite8(value); return;

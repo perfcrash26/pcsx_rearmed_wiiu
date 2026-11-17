@@ -23,6 +23,7 @@
 #include "../r3000a.h"
 #include "../psxinterpreter.h"
 #include "../psxhle.h"
+#include "../pcsx_prof.h"
 #include "../psxevents.h"
 
 #include "../frontend/main.h"
@@ -99,10 +100,32 @@ static void gte_unhandled(struct lightrec_registers_cp2 *regs, u32 code)
 	log_unhandled("unhandled gte op %08x\n", code);
 }
 
+#if defined(PCSX_PROF) && PCSX_PROF > 0
+/* profiling: the JIT calls whatever handler this returns, so hand it a wrapper that times the real one */
+static void gte_prof(struct lightrec_registers_cp2 *r, u32 op)
+{
+	lightrec_gte_handler_t h = (lightrec_gte_handler_t)gteGetHandler(op);
+	BP_SCOPE(BP_GTE);
+	BC_INC(BC_GTE_OPS);
+	(h ? h : gte_unhandled)(r, op);
+}
+
+static void gte_prof_nf(struct lightrec_registers_cp2 *r, u32 op)
+{
+	lightrec_gte_handler_t h = (lightrec_gte_handler_t)gteGetHandler_nf(op);
+	BP_SCOPE(BP_GTE);
+	BC_INC(BC_GTE_OPS);
+	(h ? h : gte_unhandled)(r, op);
+}
+#endif
+
 static lightrec_gte_handler_t get_gte_hdl(u32 code, bool nf)
 {
 	lightrec_gte_handler_t hdl;
 
+#if defined(PCSX_PROF) && PCSX_PROF > 0
+	return nf ? gte_prof_nf : gte_prof;
+#endif
 	if (nf)
 		hdl = (lightrec_gte_handler_t)gteGetHandler_nf(code);
 	else
@@ -665,7 +688,12 @@ static void lightrec_plugin_execute_internal(bool block_only)
 			if ((op >> 26) == 0x3b && hlec < ARRAY_SIZE(psxHLEt) && Config.HLE) {
 				lightrec_plugin_sync_regs_to_pcsx(0);
 				psxRegs.pc += 4; // match psxinterpreter
-				psxHLEt[hlec]();
+				{
+					BP_ENTER(BP_HLE);
+					BC_INC(BC_HLE_CALLS);
+					psxHLEt[hlec]();
+					BP_LEAVE();
+				}
 				lightrec_plugin_sync_regs_from_pcsx(0);
 			}
 			else

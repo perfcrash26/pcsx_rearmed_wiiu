@@ -17,6 +17,10 @@
 #include "../../include/arm_features.h"
 #include "../../include/compiler_features.h"
 #include "../../frontend/pcsxr-threads.h"
+#include "../../libpcsxcore/pcsx_prof.h"
+
+/* why the next full sync happens: 0 other (GW_SYNC), 1 CPU VRAM transfer (gpu.c, GW_XFER), 2 scan-out (GW_SCANOUT) */
+int gpu_async_sync_reason;
 
 /* what a flip does while the GPU thread may still be drawing the scan-out area (frontend sets it; default 0):
  * 0 wait for that area (upstream), 3 delayed flip as with frameskip (flip at a later vblank once the area is done,
@@ -153,11 +157,15 @@ static int do_dma_write(struct psx_gpu *gpu,
     const union cmd_dma_write *cmd, uint32_t pos);
 static int do_snap(struct psx_gpu *gpu, const union cmd_snap *cmd);
 
+/* frontend diagnostics (pcsx_bench "agpu" line): 0 kicks (GPU thread woken), 1 GPU thread sleeps,
+ * 2 emu-thread waits on the GPU thread, 3 lock acquisitions by the emu thread, 4 by the GPU thread */
+unsigned int gpu_async_stats[5];
 
 static void run_thread_nolock(struct psx_gpu_async *agpu)
 {
   if (agpu->idle) {
     agpu->idle = 0;
+    gpu_async_stats[0]++;
     scond_signal(agpu->cond_use);
     //agpu_log(&gpu, "%u/%u kick\n", RDPOS(agpu->pos_used), agpu->pos_added);
   }
@@ -165,7 +173,7 @@ static void run_thread_nolock(struct psx_gpu_async *agpu)
 
 static void run_thread(struct psx_gpu_async *agpu)
 {
-  slock_lock(agpu->lock);
+  gpu_async_stats[3]++, slock_lock(agpu->lock);
   run_thread_nolock(agpu);
   slock_unlock(agpu->lock);
 }
@@ -223,13 +231,17 @@ static void do_add_with_wait(struct psx_gpu_async *agpu,
   {
     if (do_add(agpu, list, list_words))
       break;
-    slock_lock(agpu->lock);
+    gpu_async_stats[3]++, slock_lock(agpu->lock);
     run_thread_nolock(agpu);
     while (list_words > AGPU_BUF_LEN - (agpu->pos_added - RDPOS(agpu->pos_used))) {
       assert(!agpu->idle);
       assert(agpu->wait_mode == waitmode_none);
       agpu->wait_mode = waitmode_progress;
-      scond_wait(agpu->cond_add, agpu->lock);
+      {
+        BP_GWAIT_BEGIN();
+        gpu_async_stats[2]++, scond_wait(agpu->cond_add, agpu->lock);
+        BP_GWAIT_END(GW_FULL);
+      }
     }
     slock_unlock(agpu->lock);
   }
@@ -504,7 +516,7 @@ int gpu_async_try_dma(struct psx_gpu *gpu, const uint32_t *data, int words)
   assert(!bad); (void)bad;
   BARRIER();	/* the ring writes before pos_added: not every reader takes the lock */
 
-  slock_lock(agpu->lock);
+  gpu_async_stats[3]++, slock_lock(agpu->lock);
   agpu->pos_added = pos_added;
   run_thread_nolock(agpu);
   slock_unlock(agpu->lock);
@@ -836,7 +848,7 @@ static STRHEAD_RET_TYPE gpu_async_thread(void *unused)
 #endif
 
   assert(agpu);
-  slock_lock(agpu->lock);
+  gpu_async_stats[3]++, slock_lock(agpu->lock);
   while (!agpu->exit)
   {
     uint32_t rd = split_active ? a_pos : agpu->pos_used;
@@ -882,6 +894,7 @@ static STRHEAD_RET_TYPE gpu_async_thread(void *unused)
       renderer_split_in_a = 0;	/* idle: the emu thread may call the renderers (both instances) */
 #endif
       agpu->idle = 1;
+      gpu_async_stats[1]++;
       //agpu_log(&gpu, "%u/%u sleep\n", agpu->pos_used, RDPOS(agpu->pos_added));
       scond_wait(agpu->cond_use, agpu->lock);
       continue;
@@ -894,7 +907,7 @@ static STRHEAD_RET_TYPE gpu_async_thread(void *unused)
     if (len == 0 && renderer_dirty) {
       renderer_flush_queues();
       renderer_dirty = 0;
-      slock_lock(agpu->lock);
+      gpu_async_stats[4]++, slock_lock(agpu->lock);
       continue;
     }
 
@@ -980,13 +993,13 @@ static STRHEAD_RET_TYPE gpu_async_thread(void *unused)
       if (done)
         split_publish(&a_pos, a_pos + done);
       split_update_used(agpu);
-      slock_lock(agpu->lock);
+      gpu_async_stats[4]++, slock_lock(agpu->lock);
       continue;
     }
 #endif
     assert(done > 0);
     RBARRIER();	/* the ring reads before the producer may overwrite them (it reads pos_used without the lock) */
-    slock_lock(agpu->lock);
+    gpu_async_stats[4]++, slock_lock(agpu->lock);
     agpu->pos_used += done;
     switch (agpu->wait_mode) {
       case waitmode_target:
@@ -1148,7 +1161,7 @@ static void gpu_async_sync_nocheck(struct psx_gpu *gpu)
   if (!agpu || (RDPOS(agpu->idle) && agpu->pos_added == RDPOS(agpu->pos_used)))
     return;
   agpu_log(gpu, "agpu: sync %d\n", agpu->pos_added - agpu->pos_used);
-  slock_lock(agpu->lock);
+  gpu_async_stats[3]++, slock_lock(agpu->lock);
   if (agpu->idle && agpu->pos_added != RDPOS(agpu->pos_used)) {
     agpu_log(gpu, "agpu: idle %d\n", agpu->pos_added - agpu->pos_used);
     run_thread_nolock(agpu);
@@ -1156,7 +1169,11 @@ static void gpu_async_sync_nocheck(struct psx_gpu *gpu)
   if (!agpu->idle) {
     assert(agpu->wait_mode == waitmode_none);
     agpu->wait_mode = waitmode_full;
-    scond_wait(agpu->cond_add, agpu->lock);
+    {
+      BP_GWAIT_BEGIN();
+      gpu_async_stats[2]++, scond_wait(agpu->cond_add, agpu->lock);
+      BP_GWAIT_END(gpu_async_sync_reason == 1 ? GW_XFER : gpu_async_sync_reason == 2 ? GW_SCANOUT : GW_SYNC);
+    }
   }
   slock_unlock(agpu->lock);
   assert(agpu->pos_added == agpu->pos_used);
@@ -1241,17 +1258,24 @@ static void do_scanout_wait(struct psx_gpu *gpu, int check_ret, uint32_t target)
     agpu_log(gpu, "agpu: wait %d/%d @ %u/%u\n",
         target - RDPOS(agpu->pos_used), agpu->pos_added -
         RDPOS(agpu->pos_used), RDPOS(agpu->pos_used), agpu->pos_added);
-    slock_lock(agpu->lock);
+    gpu_async_stats[3]++, slock_lock(agpu->lock);
     if (!agpu->idle && (int32_t)(agpu->pos_used - target) < 0) {
       assert(agpu->wait_mode == waitmode_none);
       agpu->pos_target = target;
       agpu->wait_mode = waitmode_target;
-      scond_wait(agpu->cond_add, agpu->lock);
+      {
+        BP_GWAIT_BEGIN();
+        gpu_async_stats[2]++, scond_wait(agpu->cond_add, agpu->lock);
+        BP_GWAIT_END(GW_SCANOUT);
+      }
     }
     slock_unlock(agpu->lock);
   }
-  else
+  else {
+    gpu_async_sync_reason = 2;	/* scan-out area unknown: full sync, charged to GW_SCANOUT */
     gpu_async_sync_nocheck(gpu);
+    gpu_async_sync_reason = 0;
+  }
 }
 
 int gpu_async_sync_scanout(struct psx_gpu *gpu)
@@ -1324,7 +1348,7 @@ static void psx_gpu_async_free(struct psx_gpu_async *agpu)
 {
   agpu->exit = 1;
   if (agpu->lock) {
-    slock_lock(agpu->lock);
+    gpu_async_stats[3]++, slock_lock(agpu->lock);
     if (agpu->cond_use)
       scond_signal(agpu->cond_use);
     slock_unlock(agpu->lock);

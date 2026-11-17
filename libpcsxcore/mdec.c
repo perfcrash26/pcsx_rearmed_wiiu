@@ -18,6 +18,7 @@
  *   51 Franklin Street, Fifth Floor, Boston, MA 02111-1307 USA.           *
  ***************************************************************************/
 
+#include "pcsx_prof.h"
 #include "mdec.h"
 
 /* memory speed is 1 byte per MDEC_BIAS psx clock
@@ -525,6 +526,7 @@ u32 mdecRead1(void) {
 }
 
 void psxDma0(u32 adr, u32 bcr, u32 chcr) {
+	BP_SCOPE(BP_MDEC); BC_INC(BC_DMA_XFERS);
 	u32 cmd = mdec.reg0, words_max = 0;
 	const void *mem;
 	int size;
@@ -606,6 +608,7 @@ void mdec0Interrupt()
 #define SIZE_OF_16B_BLOCK (16*16*2)
 
 void psxDma1(u32 adr, u32 bcr, u32 chcr) {
+	BP_SCOPE(BP_MDEC); BC_INC(BC_DMA_XFERS);
 	u32 words, words_max = 0;
 	int blk[DSIZE2 * 6];
 	u8 * image;
@@ -720,6 +723,7 @@ static int mdec_stream_ended(void)
 }
 
 void mdec1Interrupt() {
+	BP_SCOPE(BP_MDEC);
 	/* Author : gschwind
 	 *
 	 * in that case we have done all decoding stuff

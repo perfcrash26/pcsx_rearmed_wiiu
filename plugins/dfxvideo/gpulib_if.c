@@ -12,6 +12,7 @@
  *                                                                         *
  ***************************************************************************/
 
+#include "../../libpcsxcore/pcsx_prof.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -327,6 +328,7 @@ int renderer_do_cmd_list(uint32_t *list, int list_len, uint32_t *ex_regs,
       ex_regs[cmd & 7] = GETLE32(list);
 #endif
 
+    BP_GPU_CMD(cmd);
     primTableJ[cmd]((void *)list);
 
     switch(cmd)

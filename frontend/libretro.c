@@ -6,6 +6,7 @@
  */
 
 #define _GNU_SOURCE 1 // strcasestr
+#include "../libpcsxcore/pcsx_prof.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
@@ -430,6 +431,7 @@ int (*pl_vout_raw_cb)(const void *vram, int vram_ofs, int w, int h, int sstride)
 static void vout_flip(const void *vram_, int vram_ofs, int bgr24,
       int x, int y, int w, int h, int dims_changed)
 {
+	BP_SCOPE(BP_VOUT);
    int bytes_pp = (current_fmt == RETRO_PIXEL_FORMAT_XRGB8888) ? 4 : 2;
    bgr_to_fb_func *bgr_to_fb = pl_rearmed_cbs.cspace_blit;
    int bytes_pp_s = bgr24 ? 3 : 2;
@@ -874,6 +876,7 @@ void pl_gun_byte2(int port, unsigned char byte)
 /* sound calls */
 static void snd_feed(void *buf, int bytes)
 {
+	BP_SCOPE(BP_AOUT);
    if (audio_batch_cb != NULL)
       audio_batch_cb(buf, bytes / 4);
 }
@@ -2102,6 +2105,7 @@ bool retro_load_game(const struct retro_game_info *info)
       LogErr("failed to load plugins\n");
       return false;
    }
+   bp_hook_plugins();
    if (!strncmp(info->path, "cdrom:", 6))
    {
 #if !defined(HAVE_CDROM) && !defined(USE_LIBRETRO_VFS)
@@ -3369,6 +3373,7 @@ static void update_input_mouse(int port, int ret)
 
 static void update_input(void)
 {
+	BP_SCOPE(BP_INPUT);
    int i;
    int j;
 

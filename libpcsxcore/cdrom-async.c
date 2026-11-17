@@ -18,6 +18,7 @@
 #include "cdriso.h"
 #include "cdrom.h"
 #include "cdrom-async.h"
+#include "pcsx_prof.h"
 
 #if 0
 #include <stdio.h>
@@ -73,9 +74,11 @@ static void lbacache_do(u32 lba, u32 cdda_bit)
    unsigned char msf[3], buf_sub[SUB_FRAMESIZE];
    u32 i = lba % acdrom.buf_cnt;
    int ret;
+   uint32_t t0;
 
    lba2msf(lba + 150, &msf[0], &msf[1], &msf[2]);
    slock_lock(acdrom.read_lock);
+   t0 = bp_cw_now();
    if (g_cd_handle)
       ret = rcdrom_readSector(g_cd_handle, lba, buf);
    else if (cdda_bit)
@@ -88,6 +91,7 @@ static void lbacache_do(u32 lba, u32 cdda_bit)
       else
          ret |= ISOreadSub(msf, buf_sub);
    }
+   bp_cdt_add(t0);
 
    slock_lock(acdrom.buf_lock);
    slock_unlock(acdrom.read_lock);
@@ -325,6 +329,7 @@ static int cdra_do_read(const unsigned char *time, int is_cdda,
 {
    u32 lba = MSF2SECT(time[0], time[1], time[2]);
    int hit = 0, ret = -1, read_locked = 0;
+   uint32_t tr;
    do
    {
       if (acdrom.buf_lock) {
@@ -334,7 +339,9 @@ static int cdra_do_read(const unsigned char *time, int is_cdda,
       }
       if (acdrom.read_lock) {
          // maybe still prefetching
+         uint32_t tw = bp_cw_now();
          slock_lock(acdrom.read_lock);
+         bp_cw_add(CW_LOCK, tw);
          read_locked = 1;
          hit = lbacache_get(lba, buf, buf_sub, is_cdda);
          if (hit) {
@@ -343,6 +350,7 @@ static int cdra_do_read(const unsigned char *time, int is_cdda,
          }
       }
       acdrom.do_prefetch = 0;
+      tr = bp_cw_now();
       if (g_cd_handle) {
          if (buf_sub)
             ret = rcdrom_readSub(g_cd_handle, lba, buf_sub);
@@ -355,6 +363,7 @@ static int cdra_do_read(const unsigned char *time, int is_cdda,
          ret = ISOreadCDDA(time, buf);
       else
          ret = ISOreadTrack(time, buf);
+      bp_cw_add(CW_READ, tr);
       if (ret)
          SysPrintf("cdrom read failed for lba %d: %d\n", lba, ret);
    }

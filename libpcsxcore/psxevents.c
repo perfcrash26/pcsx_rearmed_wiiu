@@ -1,3 +1,4 @@
+#include "pcsx_prof.h"
 #include <stddef.h>
 #include <stdio.h>
 #include "r3000a.h"
@@ -63,6 +64,7 @@ static irq_func * const irq_funcs[] = {
 
 void irq_test(psxCP0Regs *cp0)
 {
+	BC_INC(BC_IRQS);	/* called on every interpreter branch: count it, time only the handlers below */
 	psxRegisters *regs = cp0TOpsxRegs(cp0);
 	u32 cycle = regs->cycle;
 	u32 irq, irq_bits;
@@ -73,7 +75,10 @@ void irq_test(psxCP0Regs *cp0)
 		if ((s32)(cycle - regs->event_cycles[irq]) >= 0) {
 			// note: irq_funcs() also modify regs->interrupt
 			regs->interrupt &= ~(1u << irq);
+			BP_ENTER(BP_EVENT);
+			BC_INC(BC_EVENTS);
 			irq_funcs[irq]();
+			BP_LEAVE();
 		}
 	}
 

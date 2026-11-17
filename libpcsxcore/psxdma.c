@@ -21,6 +21,7 @@
 * Handles PSX DMA functions.
 */
 
+#include "pcsx_prof.h"
 #include "psxdma.h"
 #include "gpu.h"
 
@@ -43,6 +44,7 @@ void spuInterrupt() {
 }
 
 void psxDma4(u32 madr, u32 bcr, u32 chcr) { // SPU
+	BP_SCOPE(BP_DMA); BC_INC(BC_DMA_XFERS);
 	u32 words, words_max = 0, words_copy;
 	u16 *ptr;
 
@@ -141,6 +143,7 @@ static u32 gpuDmaChainSize(u32 addr) {
 #endif
 
 void psxDma2(u32 madr, u32 bcr, u32 chcr) { // GPU
+	BP_SCOPE(BP_DMA); BC_INC(BC_DMA_XFERS);
 	u32 *ptr, madr_next, *madr_next_p;
 	u32 words, words_left, words_max, words_copy;
 	s32 cycles_last_cmd = 0;
@@ -266,6 +269,7 @@ void psxAbortDma2() {
 static int otc_irq_pending;
 
 void psxDma6(u32 madr, u32 bcr, u32 chcr) {
+	BP_SCOPE(BP_DMA); BC_INC(BC_DMA_XFERS);
 	u32 words, words_max;
 	u32 *mem;
 

@@ -542,8 +542,16 @@ static int do_vram_io(struct psx_gpu *gpu, uint32_t *data, int count, int is_rea
     finish_vram_transfer(gpu, 0, 1);
     return count;
   }
-  if (o == 0)
+  if (o == 0) {
+#ifdef USE_ASYNC_GPU
+    extern int gpu_async_sync_reason;
+    gpu_async_sync_reason = 1;
+#endif
     sync_renderer(gpu);
+#ifdef USE_ASYNC_GPU
+    gpu_async_sync_reason = 0;
+#endif
+  }
 
   count *= 2; // operate in 16bpp pixels
   if (gpu->dma.offset) {

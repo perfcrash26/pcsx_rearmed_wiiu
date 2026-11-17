@@ -21,6 +21,7 @@
 * Handles all CD-ROM registers and functions.
 */
 
+#include "pcsx_prof.h"
 #include <stdalign.h>
 #include <assert.h>
 #include "cdrom.h"
@@ -409,6 +410,7 @@ static void generate_subq(const u8 *time)
 
 static int ReadTrack(const u8 *time)
 {
+	BP_SCOPE(BP_CDR); BC_INC(BC_CDR_SECTORS);
 	int ret;
 
 	CDR_LOG("ReadTrack *** %02d:%02d:%02d\n", time[0], time[1], time[2]);
@@ -611,6 +613,7 @@ static int msfiEq(const u8 *a, const u8 *b)
 
 void cdrPlayReadInterrupt(void)
 {
+	BP_SCOPE(BP_CDR);
 	// this works but causes instability for timing sensitive games
 #if 0
 	int hit = cdra_prefetch(cdr.SetSectorPlay[0], cdr.SetSectorPlay[1], cdr.SetSectorPlay[2]);
@@ -693,6 +696,7 @@ static void softReset(void)
 #define CMD_WHILE_NOT_READY 0x200
 
 void cdrInterrupt(void) {
+	BP_SCOPE(BP_CDR);
 	int start_rotating = 0;
 	int error = 0;
 	u32 cycles, seekTime = 0;
@@ -1447,6 +1451,7 @@ cdrRead0:
 */
 
 unsigned char cdrRead0(void) {
+	BP_SCOPE(BP_CDR);
 	cdr.Ctrl &= ~0x64;
 	cdr.Ctrl |= cdr.AdpcmActive << 2;
 	cdr.Ctrl |= cdr.ResultReady << 5;
@@ -1460,12 +1465,14 @@ unsigned char cdrRead0(void) {
 }
 
 void cdrWrite0(unsigned char rt) {
+	BP_SCOPE(BP_CDR);
 	CDR_LOG_IO("cdr w0.x.idx: %02x\n", rt);
 
 	cdr.Ctrl = (rt & 3) | (cdr.Ctrl & ~3);
 }
 
 unsigned char cdrRead1(void) {
+	BP_SCOPE(BP_CDR);
 	if ((cdr.ResultP & 0xf) < cdr.ResultC)
 		psxHu8(0x1801) = cdr.Result[cdr.ResultP & 0xf];
 	else
@@ -1480,6 +1487,7 @@ unsigned char cdrRead1(void) {
 }
 
 void cdrWrite1(unsigned char rt) {
+	BP_SCOPE(BP_CDR);
 	const char *rnames[] = { "0.cmd", "1.smd", "2.smc", "3.arr" }; (void)rnames;
 	CDR_LOG_IO("cdr w1.%s: %02x\n", rnames[cdr.Ctrl & 3], rt);
 
@@ -1532,6 +1540,7 @@ void cdrWrite1(unsigned char rt) {
 }
 
 unsigned char cdrRead2(void) {
+	BP_SCOPE(BP_CDR);
 	unsigned char ret = cdr.Transfer[0x920];
 
 	if (cdr.FifoOffset < cdr.FifoSize)
@@ -1544,6 +1553,7 @@ unsigned char cdrRead2(void) {
 }
 
 void cdrWrite2(unsigned char rt) {
+	BP_SCOPE(BP_CDR);
 	const char *rnames[] = { "0.prm", "1.ien", "2.all", "3.arl" }; (void)rnames;
 	CDR_LOG_IO("cdr w2.%s: %02x\n", rnames[cdr.Ctrl & 3], rt);
 
@@ -1566,6 +1576,7 @@ void cdrWrite2(unsigned char rt) {
 }
 
 unsigned char cdrRead3(void) {
+	BP_SCOPE(BP_CDR);
 	if (cdr.Ctrl & 0x1)
 		psxHu8(0x1803) = cdr.IrqStat | 0xE0;
 	else
@@ -1577,6 +1588,7 @@ unsigned char cdrRead3(void) {
 }
 
 void cdrWrite3(unsigned char rt) {
+	BP_SCOPE(BP_CDR);
 	const char *rnames[] = { "0.req", "1.ifl", "2.alr", "3.ava" }; (void)rnames;
 	u8 ll, lr, rl, rr;
 	CDR_LOG_IO("cdr w3.%s: %02x\n", rnames[cdr.Ctrl & 3], rt);
@@ -1656,6 +1668,7 @@ void cdrWrite3(unsigned char rt) {
 }
 
 void psxDma3(u32 madr, u32 bcr, u32 chcr) {
+	BP_SCOPE(BP_CDR); BC_INC(BC_DMA_XFERS);
 	u32 cdsize, max_words, cycles;
 	int size;
 	u8 *ptr;
@@ -1729,6 +1742,7 @@ void psxDma3(u32 madr, u32 bcr, u32 chcr) {
 
 void cdrDmaInterrupt(void)
 {
+	BP_SCOPE(BP_CDR);
 	if (HW_DMA3_CHCR & SWAP32(0x01000000))
 	{
 		HW_DMA3_CHCR &= SWAP32(~0x01000000);

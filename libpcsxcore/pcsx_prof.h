@@ -133,6 +133,38 @@ extern uint32_t bp_gw_n[GW_NUM];
 #endif
 void bp_gwait_line(const char *label);	/* logs "gwait" since the last call */
 
+/* disc data (cdrom-async.c): the emulation thread waiting for the prefetching CD thread (CW_LOCK) or reading a
+ * sector itself (CW_READ, a prefetch miss), and the CD thread's own sector reads (the SD time hides there) */
+enum bp_cdwait { CW_LOCK = 0, CW_READ, CW_NUM };
+#if defined(PCSX_PROF) && PCSX_PROF > 0
+extern uint64_t bp_cw_ticks[CW_NUM], bp_cdt_ticks;
+extern uint32_t bp_cw_n[CW_NUM], bp_cdt_n, bp_cdt_max;
+static inline uint32_t bp_cw_now(void) { return bp_on ? bp_now() : 0; }
+static inline void bp_cw_add(int r, uint32_t t0)
+{
+	if (bp_on) {
+		bp_cw_ticks[r] += (uint32_t)(bp_now() - t0);
+		bp_cw_n[r]++;
+	}
+}
+static inline void bp_cdt_add(uint32_t t0)	/* CD thread */
+{
+	if (bp_on) {
+		uint32_t d = bp_now() - t0;
+		bp_cdt_ticks += d;
+		bp_cdt_n++;
+		if (d > bp_cdt_max)
+			bp_cdt_max = d;
+	}
+}
+#else
+static inline uint32_t bp_cw_now(void) { return 0; }
+static inline void bp_cw_add(int r, uint32_t t0) { (void)r; (void)t0; }
+static inline void bp_cdt_add(uint32_t t0) { (void)t0; }
+#endif
+void bp_cdwait_line(const char *label);	/* "cdwait <label> lock=ms/n read=ms/n cdthread=ms/n max_ms=.." since the last call */
+uint64_t bp_cdwait_ticks(void);		/* CW_LOCK + CW_READ ticks so far (per-frame differences) */
+
 /* GPU primitive histogram by GP0 command byte (level 2) */
 #if defined(PCSX_PROF) && PCSX_PROF >= 2
 extern uint32_t bp_gpu_hist[256];
