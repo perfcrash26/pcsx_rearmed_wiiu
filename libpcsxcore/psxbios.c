@@ -4410,7 +4410,7 @@ static void hleExc0_2_2_syscall() // not in any A/B/C table
 	}
 
 	//printf("%s c=%d a0=%d\n", __func__, code, SWAP32(tcb->reg[4]));
-	tcb->epc += SWAP32(4);
+	tcb->epc = SWAP32(SWAP32(tcb->epc) + 4);	// in PS1 byte order: += SWAP32(4) lost the carry on big-endian hosts
 	switch (SWAP32(tcb->reg[4])) { // a0
 		case 0: // noop
 			break;
