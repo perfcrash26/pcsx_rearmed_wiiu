@@ -1093,6 +1093,15 @@ uint32_t GPUreadStatus(void)
   return ret;
 }
 
+/* frontend helper (pcsx_bench vramdump): VRAM (1024x512, little-endian 15-bit) once the GPU thread caught up */
+const uint16_t *gpulib_vram_synced(void)
+{
+  if (gpu.cmd_len > 0)
+    flush_cmd_buffer(&gpu);
+  sync_renderer(&gpu);
+  return gpu.vram;
+}
+
 long GPUfreeze(uint32_t type, GPUFreeze_t *freeze, uint16_t **vram_ptr)
 {
   int i;
@@ -1132,6 +1141,13 @@ static void GPUupdateLace(void)
   int delay_vout_update = 0;
   int updated = 1;
 
+#ifdef USE_ASYNC_GPU
+  {
+    extern int gpu_async_flip_mode;
+    if (!gpu.frameskip.set && gpu_async_flip_mode == 3 && gpu_async_enabled(&gpu))
+      gpu_async_try_delayed_flip(&gpu, 1);
+  }
+#endif
   if (gpu.frameskip.set) {
     uint32_t flip_delay = *gpu.state.frame_count - gpu.frameskip.last_flip_frame;
     if (gpu_async_enabled(&gpu))

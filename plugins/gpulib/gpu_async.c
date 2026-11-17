@@ -18,6 +18,12 @@
 #include "../../include/compiler_features.h"
 #include "../../frontend/pcsxr-threads.h"
 
+/* what a flip does while the GPU thread may still be drawing the scan-out area (frontend sets it; default 0):
+ * 0 wait for that area (upstream), 3 delayed flip as with frameskip (flip at a later vblank once the area is done,
+ * or when the game draws again), forced at the next vblank if still pending (no frame is replaced unseen; the GPU
+ * thread then had a whole frame, so the wait is short and rare) */
+int gpu_async_flip_mode;
+
 //#define agpu_log gpu_log
 #define agpu_log(...)
 
@@ -795,7 +801,7 @@ int gpu_async_sync_scanout(struct psx_gpu *gpu)
   ret = calc_scanout_wait(gpu, gpu->screen.src_x, gpu->screen.src_y, &target);
   if (ret == 0)
     return 0;
-  if (gpu->frameskip.set) {
+  if (gpu->frameskip.set || gpu_async_flip_mode == 3) {
     // delay. Could do it without fskip also, but that would cause frame/input lag
     if (agpu->delayed_flip.src_x != -1)
       agpu_log(gpu, "agpu: missed delayed_flip?\n");
