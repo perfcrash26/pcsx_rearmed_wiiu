@@ -237,4 +237,13 @@ GPU_INLINE uint_fast16_t gpuLightingTXTGouraudDither(uint_fast16_t uSrc, gcol_t 
 	return gpuLightingTXTDitherRGB(uSrc, gCol.c.r >> 8, gCol.c.g >> 8, gCol.c.b >> 8, dv);
 }
 
+#if defined(GPU_UNAI_USE_ACCURATE_LIGHTING) && !defined(__arm__)
+// hardware-exact modulation (texel * 8-bit colour) >> 7, clamped, instead of the 5-bit LUT
+// (the LUT drops the colour's low 3 bits: textured rectangles/polys come out up to 1 LSB dark)
+#undef gpuLightingTXT
+#undef gpuLightingTXTGouraud
+#define gpuLightingTXT(uSrc, bgr0888) gpuLightingTXTDither((uSrc), (bgr0888), 0)
+#define gpuLightingTXTGouraud(uSrc, gCol) gpuLightingTXTGouraudDither((uSrc), (gCol), 0)
+#endif
+
 #endif  //_OP_LIGHT_H_
