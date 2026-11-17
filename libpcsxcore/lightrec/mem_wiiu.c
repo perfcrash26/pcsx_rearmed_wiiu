@@ -65,7 +65,7 @@ int lightrec_init_mmap(void) {
 	}
 	if (i != 4) {
 		for (int i = 0; i < 4; i++)
-			wiiu_unmap(avail_va + 0x200000 * i, 0x200000);
+			wiiu_unmap((void*)(avail_va + 0x200000 * i), 0x200000);
 		goto cleanup_allocations;
 	}
 	psxRegs.ptrs.psxM = (void*)avail_va;
@@ -85,7 +85,7 @@ int lightrec_init_mmap(void) {
 		goto cleanup_allocations;
 	}
 
-	code_buffer = WUP_RWX_MEM_BASE;
+	code_buffer = (void*)WUP_RWX_MEM_BASE;
 
 	return 0;
 
