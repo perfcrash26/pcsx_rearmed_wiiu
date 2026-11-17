@@ -1604,16 +1604,32 @@ _start:
 				switch (ra0[++i]) {
 					case '.':
 					case 'l':
-						tmp2[j++] = ra0[i]; goto _start;
+					case '-': case '+': case ' ': case '#':	/* flags: "%-10s" printed "10s" */
+					case 'h':
+						if (j < 30)
+							tmp2[j++] = ra0[i];
+						goto _start;
 					default:
 						if (ra0[i] >= '0' && ra0[i] <= '9') {
-							tmp2[j++] = ra0[i];
+							if (j < 30)
+								tmp2[j++] = ra0[i];
 							goto _start;
 						}
 						break;
 				}
 				tmp2[j++] = ra0[i];
 				tmp2[j] = 0;
+				{	/* the BIOS takes flags anywhere ("%2-d"); host printf wants them before the width */
+					char f[8], w[32]; int nf = 0, nw = 0, k;
+					for (k = 1; k < j - 1; k++) {
+						if (strchr("-+ #", tmp2[k])) { if (nf < 7) f[nf++] = tmp2[k]; }
+						else if (nw < 31) w[nw++] = tmp2[k];
+					}
+					if (nf) {
+						f[nf] = 0; w[nw] = 0;
+						snprintf(tmp2, sizeof(tmp2), "%%%s%s%c", f, w, ra0[i]);
+					}
+				}
 
 				sparg = psxMu32(sp + n * 4);
 				switch (ra0[i]) {
@@ -1641,12 +1657,20 @@ _start:
 						n++;
 						break;
 					case '%':
-						*ptmp++ = ra0[i]; break;
+						if (ptmp < tmp + sizeof(tmp) - 1)
+							*ptmp++ = ra0[i];
+						break;
 				}
+				/* snprintf returns the length it wanted: a truncated conversion must not move ptmp past
+				 * the buffer (the next 'space' would wrap around and the stack gets overwritten) */
+				if (ptmp > tmp + sizeof(tmp) - 1)
+					ptmp = tmp + sizeof(tmp) - 1;
 				i++;
 				break;
 			default:
-				*ptmp++ = ra0[i++];
+				if (ptmp < tmp + sizeof(tmp) - 1)
+					*ptmp++ = ra0[i];
+				i++;
 		}
 	}
 	*ptmp = 0;
