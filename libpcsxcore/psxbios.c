@@ -1743,6 +1743,9 @@ static void psxBios__exit() {
 static void FlushCache() {
 	psxCpu->Notify(R3000ACPU_NOTIFY_CACHE_ISOLATED, NULL);
 	psxCpu->Notify(R3000ACPU_NOTIFY_CACHE_UNISOLATED, NULL);
+	/* the real BIOS flushes by isolating the cache (COP0 SR), which makes Lightrec drop all its blocks;
+	 * Lightrec ignores the HLE notifies above, so invalidate here for code that rewrites itself */
+	psxCpu->Clear(0, 0x200000 / 4);	/* all of RAM, in words */
 	k0 = 0xbfc0193c;
 	// runs from uncached mem so tons of cycles
 	use_cycles(500);
