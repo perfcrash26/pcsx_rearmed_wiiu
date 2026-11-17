@@ -250,8 +250,35 @@ static u32 cache_ctrl_read_word(struct lightrec_state *state,
 	return cache_ctrl;
 }
 
+/* 8/16-bit accesses to the cache control register act on the addressed bytes */
+static u8 cache_ctrl_read_byte(struct lightrec_state *state, u32 op, void *host, u32 mem)
+{
+	return cache_ctrl >> ((mem & 3) * 8);
+}
+
+static u16 cache_ctrl_read_half(struct lightrec_state *state, u32 op, void *host, u32 mem)
+{
+	return cache_ctrl >> ((mem & 2) * 8);
+}
+
+static void cache_ctrl_write_byte(struct lightrec_state *state, u32 op, void *host, u32 mem, u32 val)
+{
+	u32 sh = (mem & 3) * 8;
+	cache_ctrl = (cache_ctrl & ~(0xffu << sh)) | ((val & 0xff) << sh);
+}
+
+static void cache_ctrl_write_half(struct lightrec_state *state, u32 op, void *host, u32 mem, u32 val)
+{
+	u32 sh = (mem & 2) * 8;
+	cache_ctrl = (cache_ctrl & ~(0xffffu << sh)) | ((val & 0xffff) << sh);
+}
+
 static struct lightrec_mem_map_ops cache_ctrl_ops = {
+	.sb = cache_ctrl_write_byte,
+	.sh = cache_ctrl_write_half,
 	.sw = cache_ctrl_write_word,
+	.lb = cache_ctrl_read_byte,
+	.lh = cache_ctrl_read_half,
 	.lw = cache_ctrl_read_word,
 };
 
