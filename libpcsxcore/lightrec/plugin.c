@@ -451,6 +451,13 @@ static int lightrec_plugin_init(void)
 			return -ENOMEM;
 #elif defined(__PS3__)
 		code_buffer = lightrec_ps3_code;
+#elif defined(HW_WUP) && defined(WIIU_CODEGEN)
+		{
+			uint32_t size;
+			code_buffer = wiiu_codegen_area(&size);
+			if (!code_buffer || size < CODE_BUFFER_SIZE)
+				return -ENOMEM;
+		}
 #else
 		code_buffer = malloc(CODE_BUFFER_SIZE);
 		if (!code_buffer)
@@ -760,7 +767,9 @@ static void lightrec_plugin_shutdown(void)
 #ifdef __PS3__
 		lightrec_ps3_free_code();
 #else
+#if !(defined(HW_WUP) && defined(WIIU_CODEGEN))
 		free(code_buffer);
+#endif
 #endif
 #endif
 	}

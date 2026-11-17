@@ -44,6 +44,14 @@ static void* psx_scratch;
 static void* psx_bios;
 
 int lightrec_init_mmap(void) {
+#ifdef WIIU_CODEGEN
+	{
+		uint32_t size;
+		code_buffer = wiiu_codegen_area(&size);
+		if (!code_buffer || size < CODE_BUFFER_SIZE)
+			return -1;
+	}
+#endif
 	psx_mem      = memalign(OS_PAGE_SIZE, 0x200000);
 	psx_parallel = memalign(OS_PAGE_SIZE, 0x10000);
 	psx_scratch  = memalign(OS_PAGE_SIZE, 0x10000);
@@ -85,7 +93,9 @@ int lightrec_init_mmap(void) {
 		goto cleanup_allocations;
 	}
 
+#ifndef WIIU_CODEGEN
 	code_buffer = (void*)WUP_RWX_MEM_BASE;
+#endif
 
 	return 0;
 
@@ -116,7 +126,9 @@ void lightrec_free_mmap(void) {
 	psxRegs.ptrs.psxM = NULL;
 }
 
+#ifndef WIIU_CODEGEN	/* codegen_wiiu.c has its own */
 void lightrec_code_inv(void *ptr, uint32_t len)
 {
 	wiiu_clear_cache(ptr, (void *)((uintptr_t)ptr + len));
 }
+#endif

@@ -101,6 +101,11 @@ OBJS += libpcsxcore/cdriso.o libpcsxcore/cdrom.o libpcsxcore/cdrom-async.o \
 	libpcsxcore/sio.o libpcsxcore/spu.o libpcsxcore/gpu.o \
 	libpcsxcore/pad.o
 OBJS += libpcsxcore/gte.o libpcsxcore/gte_nf.o libpcsxcore/gte_divider.o
+ifneq ($(WIIU_CODEGEN),)
+CFLAGS += -DWIIU_CODEGEN=1
+OBJS += libpcsxcore/lightrec/codegen_wiiu.o
+$(OBJDIR)/libpcsxcore/lightrec/codegen_wiiu.o: CFLAGS += -isystem $(DEVKITPRO)/wut/include
+endif
 #OBJS += libpcsxcore/disr3000a.o
 
 ifeq "$(ARCH)" "arm"

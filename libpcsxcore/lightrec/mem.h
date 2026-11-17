@@ -21,6 +21,10 @@
 #endif
 
 extern void *code_buffer;
+#ifdef WIIU_CODEGEN
+#include <stdint.h>
+void *wiiu_codegen_area(uint32_t *size);
+#endif
 
 int lightrec_init_mmap(void);
 void lightrec_free_mmap(void);
