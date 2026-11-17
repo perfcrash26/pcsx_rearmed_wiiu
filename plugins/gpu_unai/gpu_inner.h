@@ -397,13 +397,17 @@ static noinline void gpuSpriteDriverFn(le16_t *pPixel, u32 count, const u8 *pTxt
 	s32 y0 = inn.y0, y1 = inn.y1, li = inn.ilace_mask;
 	u32 u0_ = inn.u, v0 = inn.v;
 
+	// texture flip (GP0(E1) bits 12/13): step u / v down instead of up
+	const s32 v_step = (inn.spr_flip & 2) ? -1 : 1;
+	s32 u_step = (inn.spr_flip & 1) ? -1 : 1;
 	if (CF_TEXTMODE==3) {
 		// Texture is accessed byte-wise, so adjust to 16bpp
 		u0_ <<= 1;
 		u0_mask <<= 1;
+		u_step *= 2;
 	}
 
-	for (; y0 < y1; ++y0, pPixel += FRAME_WIDTH, ++v0)
+	for (; y0 < y1; ++y0, pPixel += FRAME_WIDTH, v0 += v_step)
 	{
 	  if (y0 & li) continue;
 	  const u8 *pTxt = pTxt_base + ((v0 & v0_mask) * 2048);
@@ -439,7 +443,7 @@ static noinline void gpuSpriteDriverFn(le16_t *pPixel, u32 count, const u8 *pTxt
 		else            { *pDst = u16_to_le16(uSrc);          }
 
 endsprite:
-		u0 += (CF_TEXTMODE==3) ? 2 : 1;
+		u0 += u_step;
 		pDst++;
 	  }
 	  while (--count1);
@@ -498,6 +502,7 @@ static void SpriteMaybeAsm(le16_t *pPixel, u32 count, const u8 *pTxt_base,
         const gpu_unai_inner_t &inn)
 {
 #if 1
+  if (inn.spr_flip) { gpuSpriteDriverFn<CF>(pPixel, count, pTxt_base, inn); return; }
   s32 lines = inn.y1 - inn.y0;
   u32 u1m = inn.u + count - 1, v1m = inn.v + lines - 1;
   if (u1m == (u1m & (inn.mask_v00u & 0xff)) && v1m == (v1m & (inn.mask_v00u >> 24))) {

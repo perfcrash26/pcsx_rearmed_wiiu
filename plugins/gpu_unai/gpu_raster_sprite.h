@@ -46,15 +46,19 @@ void gpuDrawS(PtrUnion packet, const PS gpuSpriteDriver, s32 *w_out, s32 *h_out)
 
 	u0 = packet.U1[8];
 	v0 = packet.U1[9];
+	// GP0(E1) texture flip (as Mednafen / hw captures): x flip walks u down from u0|1, y flip walks v down
+	const u32 flip = gpu_unai.inn.spr_flip;
+	const s32 du = (flip & 1) ? -1 : 1, dv = (flip & 2) ? -1 : 1;
+	if (flip & 1) u0 |= 1;
 
 	s32 temp;
 	temp = ymin - y0;
-	if (temp > 0) { y0 = ymin; v0 += temp; }
+	if (temp > 0) { y0 = ymin; v0 += temp * dv; }
 	if (y1 > ymax) y1 = ymax;
 	if (y1 <= y0) return;
 
 	temp = xmin - x0;
-	if (temp > 0) { x0 = xmin; u0 += temp; }
+	if (temp > 0) { x0 = xmin; u0 += temp * du; }
 	if (x1 > xmax) x1 = xmax;
 	x1 -= x0;
 	if (x1 <= 0) return;

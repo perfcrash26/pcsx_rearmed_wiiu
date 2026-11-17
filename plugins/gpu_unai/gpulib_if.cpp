@@ -140,6 +140,7 @@ static void gpuGP0Cmd_0xEx(gpu_unai_t &gpu_unai, u32 cmd_word)
         gpu_unai.GPU_GP1 = (gpu_unai.GPU_GP1 & ~0x7FF) | new_texpage;
         gpuSetTexture(gpu_unai.GPU_GP1);
       }
+      gpu_unai.inn.spr_flip = (cmd_word >> 12) & 3;
     } break;
 
     case 2: {

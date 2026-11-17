@@ -245,7 +245,7 @@ struct gpu_unai_inner_t {
 	//  too imprecise, leading to pixel dropouts.  Example: NFS3's skybox.
 	u32 u, v;                 // 08 not fractional for sprites
 	u32 mask_v00u;            // 10 (v_mask << 24) | (u_mask & 0xff)
-	u32 unused;
+	u32 spr_flip;             // 14 GP0(E1) bits 12/13 >> 12: rectangle texture x/y flip (bit 0 x, bit 1 y)
 	union {
 	  struct {
 	    s32 u_inc, v_inc;     // 18 poly uv increment, 22.10
