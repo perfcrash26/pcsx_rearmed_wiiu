@@ -43,6 +43,11 @@
 #include "cdrom.h"
 #include "zlib_wrapper.h"
 
+#if defined(WIIU_DIAG) && defined(PSXBIOS_TRACE)	/* diag builds' debugging aid: the first calls, numbered (compare an x86 and a Wii U run) */
+static int psxbios_trace_n;
+#define PSXBIOS_LOG(...) do { if (psxbios_trace_n < 6000) { char tb_[200]; snprintf(tb_, sizeof(tb_), __VA_ARGS__); \
+	SysPrintf("hle %d %08x %s", psxbios_trace_n++, psxRegs.pc, tb_); } } while (0)
+#endif
 #ifndef PSXBIOS_LOG
 //#define PSXBIOS_LOG printf
 #define PSXBIOS_LOG(...)
@@ -4870,3 +4875,19 @@ void psxBiosFreeze(int Mode) {
 	bfreezes(cdir);
 	bfreezel(&card_io_delay);
 }
+
+#ifdef WIIU_DIAG
+/* diag builds (pcsx_bench psxout=1): route the emulated program's TTY (HLE putchar/puts/printf) to the core log */
+void pcsx_set_psxout(int on) { Config.PsxStdOut = on; }
+
+/* frontend debugging: where the emulated CPU is, and a few words of HLE state */
+void pcsx_dbg_regs(u32 *out)
+{
+	out[0] = psxRegs.pc;
+	out[1] = ra;	/* psxbios.c names the registers as macros */
+	out[2] = v0;
+	out[3] = psxRegs.CP0.n.SR;
+	out[4] = psxHu32(0x1070);
+	out[5] = psxHu32(0x1074);
+}
+#endif

@@ -24,8 +24,17 @@ static uint32_t area_size;
 static int depth, writable = 1;	/* the area starts out writable */
 static uintptr_t inv_lo = UINTPTR_MAX, inv_hi;
 static unsigned switches, failures;
+#ifdef WIIU_DIAG	/* diag builds: switch cost and window openers for the bench and its crash report */
 static uint64_t switch_ticks;	/* time spent in OSSwitchSecCodeGenMode (a system call) */
 static uintptr_t open_ra;	/* who opened the current (or last) write window, for the crash report */
+static void note_opener(uintptr_t ra);
+#define DIAG_TICK(t_) OSTick t_ = OSGetSystemTick()
+#define DIAG_TICKS_ADD(t_) (switch_ticks += (uint32_t)(OSGetSystemTick() - (t_)))
+#else
+#define note_opener(ra_) do { } while (0)
+#define DIAG_TICK(t_) do { } while (0)
+#define DIAG_TICKS_ADD(t_) do { } while (0)
+#endif
 
 /* the last CG_RING mode switches, for debugging with gdb (plain stores, no system calls):
  * per entry tick (low 32 bits), caller, new mode (1 = RW, 0 = RX), switch number */
@@ -62,33 +71,39 @@ static void set_writable(int w, uintptr_t ra)
 		return;
 	cg_note(w, ra);
 	/* nonzero means success (hardware returns a pointer-like value) */
-	OSTick t0 = OSGetSystemTick();
+	DIAG_TICK(t0);
 	if (!OSSwitchSecCodeGenMode(w ? CODEGEN_RW_ : CODEGEN_R_X) && failures++ < 10)
 		printf("lightrec: codegen switch to %s failed\n", w ? "RW" : "RX");
-	switch_ticks += (uint32_t)(OSGetSystemTick() - t0);
+	DIAG_TICKS_ADD(t0);
 	writable = w;
 	switches++;
 }
-
-/* which callers open write windows (outermost only): return address -> count, for debugging */
-#define CG_SITES 12
-static uintptr_t site_ra[CG_SITES];
-static unsigned site_n[CG_SITES];
 
 void __attribute__((noinline)) lightrec_code_write_begin(void)
 {
 	if (depth++ == 0) {
 		uintptr_t ra = (uintptr_t)__builtin_return_address(0);
-		int i;
-		open_ra = ra;
-		for (i = 0; i < CG_SITES; i++)
-			if (site_ra[i] == ra || !site_ra[i]) {
-				site_ra[i] = ra;
-				site_n[i]++;
-				break;
-			}
+		note_opener(ra);
 		set_writable(1, ra);
 	}
+}
+
+#ifdef WIIU_DIAG
+/* which callers open write windows (outermost only): return address -> count, for debugging */
+#define CG_SITES 12
+static uintptr_t site_ra[CG_SITES];
+static unsigned site_n[CG_SITES];
+
+static void note_opener(uintptr_t ra)
+{
+	int i;
+	open_ra = ra;
+	for (i = 0; i < CG_SITES; i++)
+		if (site_ra[i] == ra || !site_ra[i]) {
+			site_ra[i] = ra;
+			site_n[i]++;
+			break;
+		}
 }
 
 /* " ra=count ..." of the window openers so far (then reset) */
@@ -102,6 +117,7 @@ int wiiu_codegen_sites(char *out, int size)
 	}
 	return n;
 }
+#endif
 
 void __attribute__((noinline)) lightrec_code_write_end(void)
 {
@@ -127,6 +143,7 @@ void lightrec_code_inv(void *ptr, uint32_t len)
 		inv_hi = hi;
 }
 
+#ifdef WIIU_DIAG
 unsigned wiiu_codegen_switches(void) { return switches; }
 
 /* for debugging: area, size, writable, depth, switches, failures, last window opener,
@@ -143,4 +160,5 @@ void wiiu_codegen_state(uint32_t *o)
 	o[7] = inv_lo < inv_hi ? (uint32_t)(inv_hi - inv_lo) : 0;
 }
 uint64_t wiiu_codegen_switch_ticks(void) { return switch_ticks; }
+#endif
 #endif

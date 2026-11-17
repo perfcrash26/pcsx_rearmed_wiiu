@@ -1171,11 +1171,21 @@ static void intReset() {
 	psxRegs.subCycle = 0;
 }
 
+#if defined(WIIU_DIAG) && defined(PSXBIOS_TRACE)	/* diag builds' debugging aid: the last executed PCs */
+u32 pcsx_pc_ring[256];
+unsigned int pcsx_pc_n;
+int pcsx_pc_frozen;	/* set at the first PC outside RAM and BIOS: the ring then holds the way there */
+#define PC_RING(pc) do { if (!pcsx_pc_frozen) { pcsx_pc_ring[pcsx_pc_n++ & 255] = (pc); \
+	if (((pc) & 0x0fffffff) >= 0x00200000 && ((pc) >> 20) != 0xbfc) pcsx_pc_frozen = 1; } } while (0)
+#else
+#define PC_RING(pc)
+#endif
 static inline void execI_(
 	u32 (INT_ATTR *fetch)(struct psxRegisters *r, const uintptr_t *luts, u32 pc),
 	const uintptr_t *memRLUT, psxRegisters *regs)
 {
 	u32 pc = regs->pc;
+	PC_RING(pc);
 
 	addCycle(regs);
 	dloadStep(regs);

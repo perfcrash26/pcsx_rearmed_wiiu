@@ -6,8 +6,9 @@
  * counts as GPU, not CPU. Time inside retro_run that no hook claims lands in BP_CPU (the default while
  * emulating); time outside retro_run is BP_FRONT.
  *
- * Build with -DPCSX_PROF=1 (buckets) or 2 (buckets + counters). Without it the hooks compile to nothing and
- * the functions below still exist and report zeros, so the frontend needs no #ifdefs.
+ * Build with -DPCSX_PROF=1 (buckets) or 2 (buckets + counters); WIIU_DIAG=1 (Wii U "Exp# diag" builds) sets 2.
+ * Without it the hooks compile to nothing and pcsx_prof.c / pcsx_prof_hooks.c are not built: only the hooks and
+ * bp_hook_plugins (a no-op then) may be used outside the bench.
  */
 #ifndef PCSX_PROF_H
 #define PCSX_PROF_H
@@ -202,7 +203,11 @@ void bp_run_begin(void);	/* retro_run entry: BP_FRONT -> BP_CPU */
 void bp_run_end(void);		/* retro_run exit: -> BP_FRONT */
 void bp_totals_line(const char *label);	/* logs "prof" totals since bp_reset */
 void bp_counters_line(const char *label);	/* logs "ctr" counters since the last call */
+#if defined(PCSX_PROF) && PCSX_PROF > 0
 void bp_hook_plugins(void);	/* wrap the GPU/SPU plugin entry points (after LoadPlugins) */
+#else
+static inline void bp_hook_plugins(void) { }
+#endif
 
 /* the frontend's logger, used by the lines above */
 void blog(const char *fmt, ...);

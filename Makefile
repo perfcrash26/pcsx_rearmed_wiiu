@@ -101,10 +101,17 @@ OBJS += libpcsxcore/cdriso.o libpcsxcore/cdrom.o libpcsxcore/cdrom-async.o \
 	libpcsxcore/sio.o libpcsxcore/spu.o libpcsxcore/gpu.o \
 	libpcsxcore/pad.o
 OBJS += libpcsxcore/gte.o libpcsxcore/gte_nf.o libpcsxcore/gte_divider.o
-# profiling (libpcsxcore/pcsx_prof.h): PCSX_PROF=1 buckets, 2 buckets+counters
-OBJS += libpcsxcore/pcsx_prof.o libpcsxcore/pcsx_prof_hooks.o
+# Wii U "Exp# diag" builds: WIIU_DIAG=1 compiles in the profiler and the diagnostics the bench reads (counters,
+# stress points, debug state). Without it none of that is built and the hooks compile to nothing.
+ifeq ($(WIIU_DIAG),1)
+CFLAGS += -DWIIU_DIAG=1
+PCSX_PROF ?= 2
+endif
+# profiling (libpcsxcore/pcsx_prof.h): PCSX_PROF=1 buckets, 2 buckets+counters (WIIU_DIAG=1 sets 2; also usable
+# alone for the x86 reference builds)
 ifneq ($(PCSX_PROF),)
 CFLAGS += -DPCSX_PROF=$(PCSX_PROF)
+OBJS += libpcsxcore/pcsx_prof.o libpcsxcore/pcsx_prof_hooks.o
 endif
 ifneq ($(WIIU_CODEGEN),)
 CFLAGS += -DWIIU_CODEGEN=1
