@@ -24,6 +24,7 @@ void gpu_async_try_delayed_flip(struct psx_gpu *gpu, int force);
 void gpu_async_notify_screen_change(struct psx_gpu *gpu);
 void gpu_async_set_interlace(struct psx_gpu *gpu, int enable, int is_odd);
 int  gpu_async_queue_snap(struct psx_gpu *gpu, int ofs, int w, int h, int sstride, int flags);
+int  gpu_async_split(struct psx_gpu *gpu, int on);
 
 #else
 
@@ -39,6 +40,7 @@ int  gpu_async_queue_snap(struct psx_gpu *gpu, int ofs, int w, int h, int sstrid
 #define gpu_async_notify_screen_change(gpu)
 #define gpu_async_set_interlace(gpu, enable, is_odd)
 #define gpu_async_queue_snap(gpu, ofs, w, h, sstride, flags) 0
+#define gpu_async_split(gpu, on) 0
 
 #endif
 

@@ -46,7 +46,7 @@ int gpu_async_flip_mode;
 #define FAKECMD_SNAP          0xdbu
 
 /* BARRIER: the producer's ring writes before its pos_added store. RBARRIER: a reader's pos_added load before its
- * ring reads, and its ring reads before it frees the space (pos_used). x86 keeps that order by
+ * ring reads, and its ring reads before it frees the space (pos_used / a_pos / b_pos). x86 keeps that order by
  * itself; PowerPC (Wii U) reorders loads and stores across cores, so both need a real sync there. */
 #if defined(__aarch64__) || defined(HAVE_ARMV7)
 #define BARRIER() __asm__ __volatile__ ("dmb ishst" ::: "memory")
@@ -153,6 +153,7 @@ static int do_dma_write(struct psx_gpu *gpu,
     const union cmd_dma_write *cmd, uint32_t pos);
 static int do_snap(struct psx_gpu *gpu, const union cmd_snap *cmd);
 
+
 static void run_thread_nolock(struct psx_gpu_async *agpu)
 {
   if (agpu->idle) {
@@ -255,6 +256,12 @@ static void add_draw_area_e(struct psx_gpu_async *agpu, uint32_t pos, int force,
       (ex_regs[4] & 0x3ff) + 1, ((ex_regs[4] >> 10) & 0x1ff) + 1);
 }
 
+#ifdef GPU_DUAL
+static void split_sync_ex_b(const struct psx_gpu_async *agpu);
+#else
+#define split_sync_ex_b(agpu)
+#endif
+
 int gpu_async_do_cmd_list(struct psx_gpu *gpu, const uint32_t *list_data, int list_len,
  int *cpu_cycles_sum_out, int *cpu_cycles_last, int *last_cmd, int *vram_dirty)
 {
@@ -286,6 +293,7 @@ int gpu_async_do_cmd_list(struct psx_gpu *gpu, const uint32_t *list_data, int li
     pos_handled = pos;
     if (pos)
       renderer_do_cmd_list((uint32_t *)list_data, pos, agpu->ex_regs, &cyc_sum, &cyc, &cmd);
+    split_sync_ex_b(agpu);
   }
 
   for (; pos < list_len; pos += len)
@@ -504,24 +512,364 @@ int gpu_async_try_dma(struct psx_gpu *gpu, const uint32_t *data, int words)
   return 1;
 }
 
+/* ---- split rendering (BUILTIN_GPU=dual, unai): two renderer instances on two threads, even/odd lines ----
+ * Thread A (this file's GPU thread) and thread B read the same command ring, each at its own position (a_pos,
+ * b_pos); the ring is freed up to the slower one (pos_used = min) and the GPU counts as idle only when both are
+ * done. Commands gpulib handles itself (VRAM copies, DMA writes, snapshots) are barriers: A waits for B to reach
+ * them, executes them, then releases B past them (bar_*). A textured command that may read what the other
+ * instance drew stops both renderers (SPLIT_HAZARD): each publishes its position and waits for the other to reach
+ * it. Screen/interlace changes go to each instance from its own thread. */
+#ifdef GPU_DUAL
+#define SPLIT_HAZARD 0x100
+extern int renderer_split_on, renderer_split_in_a;
+int renderer_split_possible(void);
+void renderer_split_enable(int on);
+void renderer_split_sync_a(int hazard);
+void renderer_split_sync_b(int hazard);
+int renderer_b_do_cmd_list(uint32_t *list, int count, uint32_t *ex_regs, int *cycles_sum, int *cycles_last,
+			   int *last_cmd);
+void renderer_b_notify_screen_change(const struct psx_gpu_screen *s);
+void renderer_b_set_interlace(int enable, int is_odd);
+static int split_active, b_exit;
+static volatile uint32_t a_pos, b_pos, bar_pos, bar_end, bar_seq;
+static uint32_t split_ex_b[8];	/* thread B's ex_regs (thread A uses agpu->ex_regs) */
+static slock_t *s_lock;
+static scond_t *s_cond;
+static sthread_t *b_thread;
+unsigned int gpu_async_split_stats[4];	/* hazard meets, barriers, A waits for B, B waits for A */
+
+static void split_publish(volatile uint32_t *p, uint32_t v)
+{
+  RBARRIER();	/* this reader's ring reads before the space they used can be freed */
+  slock_lock(s_lock);
+  *p = v;
+  scond_broadcast(s_cond);
+  slock_unlock(s_lock);
+}
+
+/* wait until *p has reached target (positions wrap: signed difference) */
+static void split_wait_pos(volatile uint32_t *p, uint32_t target, int stat)
+{
+  slock_lock(s_lock);
+  if ((int32_t)(*p - target) < 0) {
+    gpu_async_split_stats[stat]++;
+    while ((int32_t)(*p - target) < 0 && !b_exit)
+      scond_wait(s_cond, s_lock);
+  }
+  slock_unlock(s_lock);
+}
+
+/* pos_used = the slower reader; wakes a producer waiting for space or for a position. Both threads call this
+ * after publishing their own position; reading a_pos/b_pos under agpu->lock means whichever thread takes the
+ * lock last sees both final positions, and pos_used only moves forward, so a thread that read an older
+ * position can't pull it back. */
+static void split_update_used(struct psx_gpu_async *agpu)
+{
+  uint32_t u;
+  slock_lock(agpu->lock);
+  u = (int32_t)(a_pos - b_pos) < 0 ? a_pos : b_pos;
+  if ((int32_t)(u - agpu->pos_used) > 0) {
+    agpu->pos_used = u;
+    switch (agpu->wait_mode) {
+      case waitmode_target:
+        if ((int32_t)(agpu->pos_used - agpu->pos_target) < 0)
+          break;
+        // fallthrough
+      case waitmode_progress:
+        agpu->wait_mode = waitmode_none;
+        scond_signal(agpu->cond_add);
+        break;
+      default:
+        break;
+    }
+  }
+  slock_unlock(agpu->lock);
+}
+
+int renderer_split_check_ab(int b, int sx, int sy, int sw, int sh, int dx, int dy, int dw, int dh);
+void renderer_split_note_ab(int b, int sx, int sy, int sw, int sh, int dx, int dy, int dw, int dh);
+
+/* a DMA write's rows (phase -1: all, else only rows with (y & 1) == phase); returns the words it spans */
+static int dma_write_rows(struct psx_gpu *gpu, const union cmd_dma_write *cmd, uint32_t pos, uint32_t r6,
+    int phase)
+{
+  int x = cmd->x, y = cmd->y, w = cmd->w, h = cmd->h;
+  struct psx_gpu_async *agpu = gpu->async;
+  uint16_t *vram = gpu->vram;
+  int stride = (w + 1) / 2;
+  int done = 0;
+
+  pos += sizeof(*cmd) / 4u;
+  done += sizeof(*cmd) / 4u;
+  for (; h > 0; h--, y++) {
+    if (stride > AGPU_BUF_LEN - pos) {
+      done += AGPU_BUF_LEN - pos;
+      pos = 0;
+    }
+    y &= 511;
+    if (phase < 0 || !((y ^ phase) & 1))
+      do_vram_line(vram, x, y, (uint16_t *)&agpu->cmd_buffer[pos], w, 0, r6);
+    pos += stride;
+    done += stride;
+  }
+  return done;
+}
+
+/* a VRAM copy with source and destination apart and not wrapping: each instance copies its destination rows */
+static void vram_copy_rows(uint16_t *vram, const uint32_t *ex, int phase,
+    uint32_t sx, uint32_t sy, uint32_t dx, uint32_t dy, uint32_t w, uint32_t h)
+{
+  uint16_t msb = HTOLE16(ex[6] << 15);
+  uint32_t x, y;
+  for (y = 0; y < h; y++) {
+    uint32_t dyy = (dy + y) & 0x1ff;
+    uint16_t *dst;
+    const uint16_t *src;
+    if ((dyy ^ phase) & 1)
+      continue;
+    dst = VRAM_MEM_XY(vram, dx, dyy);
+    src = VRAM_MEM_XY(vram, sx, (sy + y) & 0x1ff);
+    if (msb)
+      for (x = 0; x < w; x++)
+        dst[x] = src[x] | msb;
+    else
+      memcpy(dst, src, w * 2);
+  }
+}
+
+/* gpulib's VRAM operation at list for instance b: 1 done (*len words), 0 the instances must meet first,
+ * -1 needs the full barrier (thread A does it alone: overlapping or wrapping copies, row order matters) */
+static int split_vram_op(struct psx_gpu *gpu, int b, uint32_t *ex, const void *list, uint32_t ringpos, int cmd,
+    int *len)
+{
+  if (cmd == FAKECMD_DMA_WRITE) {
+    const union cmd_dma_write *c = list;
+    if (renderer_split_check_ab(b, 0, 0, 0, 0, c->x, c->y, c->w, c->h))
+      return 0;
+    *len = dma_write_rows(gpu, c, ringpos, ex[6] & 3, b);
+    renderer_split_note_ab(b, 0, 0, 0, 0, c->x, c->y, c->w, c->h);
+    return 1;
+  } else {
+    const uint32_t *params = list;
+    const uint32_t sx =  LE32TOH(params[1]) & 0x3FF;
+    const uint32_t sy = (LE32TOH(params[1]) >> 16) & 0x1FF;
+    const uint32_t dx =  LE32TOH(params[2]) & 0x3FF;
+    const uint32_t dy = (LE32TOH(params[2]) >> 16) & 0x1FF;
+    uint32_t w =  ((LE32TOH(params[3]) - 1) & 0x3FF) + 1;
+    uint32_t h = (((LE32TOH(params[3]) >> 16) - 1) & 0x1FF) + 1;
+    if (sx + w > 1024 || dx + w > 1024 || sy + h > 512 || dy + h > 512 ||
+        (sx < dx + w && dx < sx + w && sy < dy + h && dy < sy + h))
+      return -1;
+    if (renderer_split_check_ab(b, sx, sy, w, h, dx, dy, w, h))
+      return 0;
+    vram_copy_rows(gpu->vram, ex, b, sx, sy, dx, dy, w, h);
+    renderer_split_note_ab(b, sx, sy, w, h, dx, dy, w, h);
+    *len = 4;
+    return 1;
+  }
+}
+
+static STRHEAD_RET_TYPE gpu_async_thread_b(void *unused)
+{
+  struct psx_gpu *gpup = &gpu;
+  struct psx_gpu_async *agpu = gpup->async;
+  uint32_t seen_seq = bar_seq, bar_at = 0, *ex_b = split_ex_b;
+  int pend_hazard = 0, pend_bar = 0;
+
+  while (!b_exit)
+  {
+    int len, pos, done, cycles_dummy = 0, cmd = -1;
+    if (pend_hazard) {
+      split_wait_pos(&a_pos, b_pos, 3);
+      renderer_split_sync_b(1);
+      pend_hazard = 0;
+    }
+    if (pend_bar) {
+      slock_lock(s_lock);
+      while (!(bar_seq != seen_seq && bar_pos == bar_at) && !b_exit)
+        scond_wait(s_cond, s_lock);
+      seen_seq = bar_seq;
+      b_pos = bar_end;
+      scond_broadcast(s_cond);
+      slock_unlock(s_lock);
+      renderer_split_sync_b(0);
+      split_update_used(agpu);
+      pend_bar = 0;
+      continue;
+    }
+    len = RDPOS(agpu->pos_added) - b_pos;
+    if (len <= 0) {
+      slock_lock(s_lock);
+      if (RDPOS(agpu->pos_added) == b_pos && !b_exit)
+        scond_wait_timeout(s_cond, s_lock, 2000);	/* A's moves wake B; adds that don't kick A wait for this */
+      slock_unlock(s_lock);
+      continue;
+    }
+    pos = b_pos & AGPU_BUF_MASK;
+    len = min(len, AGPU_BUF_LEN - pos);
+    RBARRIER();	/* pos_added read without a lock, then the commands it covers */
+    done = renderer_b_do_cmd_list(agpu->cmd_buffer + pos, len, ex_b, &cycles_dummy, &cycles_dummy, &cmd);
+    if (done != len) {
+      const void *list = agpu->cmd_buffer + pos + done;
+      switch (cmd) {
+        case SPLIT_HAZARD:
+          pend_hazard = 1;
+          break;
+        case 0x80 ... 0x9f:
+        case FAKECMD_DMA_WRITE: {
+          int l, r = split_vram_op(gpup, 1, ex_b, list, pos + done, cmd, &l);
+          if (r > 0)
+            done += l;
+          else if (r == 0)
+            pend_hazard = 1;
+          else {
+            pend_bar = 1;
+            bar_at = b_pos + done;
+          }
+          break;
+        }
+        case FAKECMD_SNAP:
+          pend_bar = 1;
+          bar_at = b_pos + done;
+          break;
+        case FAKECMD_SCREEN_CHANGE: {
+          const union cmd_screen_change *c = list;
+          struct psx_gpu_screen screen = gpup->screen;
+          screen.x = c->x; screen.y = c->y;
+          screen.hres = c->hres; screen.vres = c->vres;
+          screen.src_x = c->src_x; screen.src_y = c->src_y;
+          renderer_b_notify_screen_change(&screen);
+          done += sizeof(*c) / 4;
+          break;
+        }
+        case FAKECMD_SET_INTERLACE: {
+          const union cmd_set_interlace *c = list;
+          renderer_b_set_interlace(c->enable, c->is_odd);
+          done += sizeof(*c) / 4;
+          break;
+        }
+        case FAKECMD_BREAK:
+          done += sizeof(struct cmd_break) / 4;
+          break;
+        default:
+          assert(0);
+          if (!done)
+            done = 1;
+          break;
+      }
+    }
+    if (done) {
+      split_publish(&b_pos, b_pos + done);
+      split_update_used(agpu);
+    }
+  }
+  STRHEAD_RETURN();
+}
+
+static void gpu_async_split_stop(void)
+{
+  if (b_thread) {
+    b_exit = 1;
+    slock_lock(s_lock);
+    scond_broadcast(s_cond);
+    slock_unlock(s_lock);
+    sthread_join(b_thread);
+    b_thread = NULL;
+  }
+  if (split_active)
+    renderer_split_enable(0);
+  split_active = 0;
+}
+
+/* both GPU threads idle (caller synced); on: start B and switch both instances to half the lines, off: stop B */
+static void gpu_async_split_set(struct psx_gpu *gpu, int on)
+{
+  struct psx_gpu_async *agpu = gpu->async;
+  if (!agpu || on == split_active)
+    return;
+  if (!on) {
+    gpu_async_split_stop();
+    return;
+  }
+  if (!renderer_split_possible())
+    return;
+  if (!s_lock) {
+    s_lock = slock_new();
+    s_cond = scond_new();
+  }
+  a_pos = b_pos = agpu->pos_used;
+  renderer_split_enable(1);	/* renderer_split_on: from here renderer calls outside thread A reach both */
+  renderer_sync_ecmds(agpu->ex_regs);
+  renderer_notify_screen_change(&gpu->screen);
+  memcpy(split_ex_b, agpu->ex_regs, sizeof(split_ex_b));
+  split_active = 1;
+  if (!b_thread) {
+    b_exit = 0;
+    b_thread = pcsxr_sthread_create(gpu_async_thread_b, PCSXRT_GPU2);
+    if (!b_thread) {
+      split_active = 0;
+      renderer_split_enable(0);
+    }
+  }
+}
+
+/* the emu thread changed agpu->ex_regs while both GPU threads are idle (pos_used == pos_added, so B has
+ * finished with its copy): B's copy follows. B reads it only after its next pos_added load and RBARRIER, and the
+ * producer's BARRIER before publishing pos_added orders this copy before that store. */
+static void split_sync_ex_b(const struct psx_gpu_async *agpu)
+{
+  if (split_active)
+    memcpy(split_ex_b, agpu->ex_regs, sizeof(split_ex_b));
+}
+#endif
+
 static STRHEAD_RET_TYPE gpu_async_thread(void *unused)
 {
   struct psx_gpu *gpup = &gpu;
   struct psx_gpu_async *agpu = gpup->async;
   int renderer_dirty = 0;
+#ifdef GPU_DUAL
+  int pend_hazard = 0;
+#else
+  const int split_active = 0;
+  const uint32_t a_pos = 0;
+#endif
 
   assert(agpu);
   slock_lock(agpu->lock);
   while (!agpu->exit)
   {
-    int len = RDPOS(agpu->pos_added) - agpu->pos_used;
-    int pos = agpu->pos_used & AGPU_BUF_MASK;
+    uint32_t rd = split_active ? a_pos : agpu->pos_used;
+    int len = RDPOS(agpu->pos_added) - rd;
+    int pos = rd & AGPU_BUF_MASK;
     int done, cycles_dummy = 0, cmd = -1;
     assert(len >= 0);
+#ifdef GPU_DUAL
+    if (split_active && pend_hazard) {
+      slock_unlock(agpu->lock);
+      split_wait_pos(&b_pos, a_pos, 2);
+      renderer_split_sync_a(1);
+      pend_hazard = 0;
+      slock_lock(agpu->lock);
+      continue;
+    }
+    if (split_active && len == 0 && !renderer_dirty && b_pos != a_pos) {
+      /* B still drawing: the GPU is idle only when both are done */
+      slock_unlock(agpu->lock);
+      split_wait_pos(&b_pos, a_pos, 2);
+      slock_lock(agpu->lock);
+      continue;
+    }
+#endif
     if (len == 0 && !renderer_dirty) {
+#ifdef GPU_DUAL
+      if (split_active && (int32_t)(a_pos - agpu->pos_used) > 0)
+        agpu->pos_used = a_pos;	/* both done (b_pos == a_pos): nothing outstanding */
+#endif
       switch (agpu->wait_mode) {
         case waitmode_full:
         case waitmode_target:
+        case waitmode_progress:
           agpu->wait_mode = waitmode_none;
           scond_signal(agpu->cond_add);
           break;
@@ -530,11 +878,17 @@ static STRHEAD_RET_TYPE gpu_async_thread(void *unused)
         default:
           assert(0);
       }
+#ifdef GPU_DUAL
+      renderer_split_in_a = 0;	/* idle: the emu thread may call the renderers (both instances) */
+#endif
       agpu->idle = 1;
       //agpu_log(&gpu, "%u/%u sleep\n", agpu->pos_used, RDPOS(agpu->pos_added));
       scond_wait(agpu->cond_use, agpu->lock);
       continue;
     }
+#ifdef GPU_DUAL
+    renderer_split_in_a = split_active;
+#endif
     slock_unlock(agpu->lock);
 
     if (len == 0 && renderer_dirty) {
@@ -551,7 +905,34 @@ static STRHEAD_RET_TYPE gpu_async_thread(void *unused)
     renderer_dirty |= done;
     if (done != len) {
       const void *list = agpu->cmd_buffer + pos + done;
+#ifdef GPU_DUAL
+      uint32_t at = rd + done;
+      int barrier = 0, handled = 0;
+      if (split_active && (cmd == FAKECMD_DMA_WRITE || (cmd >= 0x80 && cmd <= 0x9f))) {
+        /* uploads and VRAM copies split by rows like drawing; a meeting if they touch outstanding work */
+        int l, r = split_vram_op(gpup, 0, agpu->ex_regs, list, pos + done, cmd, &l);
+        handled = r >= 0;
+        if (r > 0)
+          done += l;
+        else if (r == 0) {
+          pend_hazard = 1;
+          gpu_async_split_stats[0]++;
+        }
+      }
+      barrier = split_active && !handled && (cmd == FAKECMD_SNAP || (cmd >= 0x80 && cmd <= 0x9f));
+      if (barrier) {	/* B must have drawn everything before it */
+        gpu_async_split_stats[1]++;
+        split_wait_pos(&b_pos, at, 2);
+      }
+      if (!handled)
+#endif
       switch (cmd) {
+#ifdef GPU_DUAL
+        case SPLIT_HAZARD:
+          pend_hazard = 1;
+          gpu_async_split_stats[0]++;
+          break;
+#endif
         case 0x80 ... 0x9f:
           done += do_vram_copy(gpup->vram, agpu->ex_regs, list);
           break;
@@ -581,8 +962,28 @@ static STRHEAD_RET_TYPE gpu_async_thread(void *unused)
             done = 1;
           break;
       }
+#ifdef GPU_DUAL
+      if (barrier) {	/* release B past it */
+        renderer_split_sync_a(0);
+        slock_lock(s_lock);
+        bar_pos = at;
+        bar_end = rd + done;
+        bar_seq++;
+        scond_broadcast(s_cond);
+        slock_unlock(s_lock);
+      }
+#endif
     }
 
+#ifdef GPU_DUAL
+    if (split_active) {
+      if (done)
+        split_publish(&a_pos, a_pos + done);
+      split_update_used(agpu);
+      slock_lock(agpu->lock);
+      continue;
+    }
+#endif
     assert(done > 0);
     RBARRIER();	/* the ring reads before the producer may overwrite them (it reads pos_used without the lock) */
     slock_lock(agpu->lock);
@@ -906,6 +1307,7 @@ void gpu_async_sync_ecmds(struct psx_gpu *gpu)
     memcpy(agpu->ex_regs + 1, gpu->ex_regs + 1, 6*4);
     add_draw_area_e(agpu, agpu->pos_added, 0, gpu->ex_regs);
     renderer_sync_ecmds(agpu->ex_regs);
+    split_sync_ex_b(agpu);
     return;
   }
 #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
@@ -941,6 +1343,9 @@ void gpu_async_stop(struct psx_gpu *gpu)
 {
   if (gpu->async) {
     gpu_async_sync(gpu);
+#ifdef GPU_DUAL
+    gpu_async_split_stop();
+#endif
     psx_gpu_async_free(gpu->async);
     gpu->async = NULL;
   }
@@ -986,3 +1391,18 @@ void gpu_async_enable(struct psx_gpu *gpu, int enable)
 }
 
 // vim:shiftwidth=2:expandtab
+
+/* frontend (via gpulib_split): split unai rendering over two GPU threads; 1 when active */
+int gpu_async_split(struct psx_gpu *gpu, int on)
+{
+#ifdef GPU_DUAL
+  if (!gpu->async)
+    return 0;
+  gpu_async_sync(gpu);
+  gpu_async_split_set(gpu, on);
+  return split_active;
+#else
+  (void)gpu; (void)on;
+  return 0;
+#endif
+}

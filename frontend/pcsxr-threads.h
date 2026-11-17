@@ -1,12 +1,16 @@
 #ifndef __PCSXR_THREADS_H__
 #define __PCSXR_THREADS_H__
 
+#include <stdint.h>
+#include <stdbool.h>
+
 enum pcsxr_thread_type
 {
 	PCSXRT_CDR = 0,
 	PCSXRT_DRC,
 	PCSXRT_GPU,
 	PCSXRT_SPU,
+	PCSXRT_GPU2,	// split rendering: the second GPU thread (Wii U: core 0)
 	PCSXRT_COUNT // must be last
 };
 
@@ -41,6 +45,8 @@ struct scond *scond_new(void);
 void scond_free(struct scond *cond);
 void scond_wait(struct scond *cond, struct slock *lock);
 void scond_signal(struct scond *cond);
+int scond_broadcast(struct scond *cond);
+bool scond_wait_timeout(struct scond *cond, struct slock *lock, int64_t timeout_us);
 
 #else
 
@@ -82,6 +88,15 @@ void scond_signal(struct scond *cond);
 #define scond_free(cond) free(cond)
 #define scond_wait(cond, lock) cnd_wait(cond, lock)
 #define scond_signal(cond) cnd_signal(cond)
+#define scond_broadcast(cond) cnd_broadcast(cond)
+#define scond_wait_timeout(cond, lock, us) ({ \
+	struct timespec ts_; \
+	timespec_get(&ts_, TIME_UTC); \
+	ts_.tv_sec += (us) / 1000000; \
+	ts_.tv_nsec += (long)((us) % 1000000) * 1000; \
+	if (ts_.tv_nsec >= 1000000000L) { ts_.tv_sec++; ts_.tv_nsec -= 1000000000L; } \
+	cnd_timedwait(cond, lock, &ts_) == thrd_success; \
+})
 #define slock_t mtx_t
 #define scond_t cnd_t
 #define sthread_t thrd_t

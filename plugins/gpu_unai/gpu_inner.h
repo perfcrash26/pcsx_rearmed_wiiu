@@ -126,7 +126,15 @@ static le16_t* gpuPixelSpanFn(le16_t* pDst, uintptr_t data, ptrdiff_t incr, size
 		col = (u16)data;
 	}
 
+#ifdef GPU_DUAL
+	const int sli = gpu_unai.inn.split_li, sph = gpu_unai.inn.split_phase;
+#endif
 	do {
+#ifdef GPU_DUAL
+		// split rendering: lines have no per-line loop, so test each pixel's row
+		if (sli && ((((pDst - gpu_unai.vram) >> 10) ^ sph) & 1))
+			goto endpixel;
+#endif
 		if (!CF_GOURAUD)
 		{   // NO GOURAUD
 			if (!CF_MASKCHECK && !CF_BLEND) {
@@ -309,7 +317,7 @@ static noinline void gpuTileDriverFn(le16_t *pDst, u16 data, u32 count,
 	int y0 = inn.y0;
 
 	for (; y0 < y1; ++y0) {
-		if (!(y0&li) && (y0&pi) != pif)
+		if (!SPLIT_SKIP_ROW(inn, y0, li) && (y0&pi) != pif)
 			gpuTileSpanFn<CF>(pDst, data, count);
 		pDst += FRAME_WIDTH;
 	}
@@ -409,7 +417,7 @@ static noinline void gpuSpriteDriverFn(le16_t *pPixel, u32 count, const u8 *pTxt
 
 	for (; y0 < y1; ++y0, pPixel += FRAME_WIDTH, v0 += v_step)
 	{
-	  if (y0 & li) continue;
+	  if (SPLIT_SKIP_ROW(inn, y0, li)) continue;
 	  const u8 *pTxt = pTxt_base + ((v0 & v0_mask) * 2048);
 	  le16_t *pDst = pPixel;
 	  u32 u0 = u0_;

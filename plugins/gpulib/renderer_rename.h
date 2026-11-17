@@ -13,4 +13,9 @@
 #define renderer_set_interlace RN_(RENDERER_PREFIX, renderer_set_interlace)
 #define renderer_set_config RN_(RENDERER_PREFIX, renderer_set_config)
 #define renderer_notify_screen_change RN_(RENDERER_PREFIX, renderer_notify_screen_change)
+#define renderer_split_setup RN_(RENDERER_PREFIX, renderer_split_setup)
+#define renderer_split_sync RN_(RENDERER_PREFIX, renderer_split_sync)
+#define renderer_split_check RN_(RENDERER_PREFIX, renderer_split_check)
+#define renderer_split_note RN_(RENDERER_PREFIX, renderer_split_note)
+#define renderer_split_ok RN_(RENDERER_PREFIX, renderer_split_ok)
 #endif

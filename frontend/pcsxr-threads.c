@@ -88,6 +88,9 @@ sthread_t *pcsxr_sthread_create(void (*thread_func)(void *),
 	case PCSXRT_GPU:
 		core_id = is_new_3ds ? 2 : 1;
 		break;
+	case PCSXRT_GPU2:
+		core_id = 0;
+		break;
 	case PCSXRT_COUNT:
 		break;
 	}
@@ -123,7 +126,7 @@ sthread_t *pcsxr_sthread_create(void (*thread_func)(void *),
 	if (h && (unsigned int)type < (unsigned int)PCSXRT_COUNT)
 	{
 		static const char * const names[PCSXRT_COUNT] = {
-			"pcsxr-cdrom", "pcsxr-drc", "pcsxr-gpu", "pcsxr-spu"
+			"pcsxr-cdrom", "pcsxr-drc", "pcsxr-gpu", "pcsxr-spu", "pcsxr-gpu2"
 		};
 		OSSetThreadName(h->id, names[type]);
 		SysPrintf("thread %s on core %d prio %d\n", names[type], core,
@@ -135,7 +138,7 @@ sthread_t *pcsxr_sthread_create(void (*thread_func)(void *),
 	if (h && (unsigned int)type < (unsigned int)PCSXRT_COUNT)
 	{
 		const char * const pcsxr_tnames[PCSXRT_COUNT] = {
-			"pcsxr-cdrom", "pcsxr-drc", "pcsxr-gpu", "pcsxr-spu"
+			"pcsxr-cdrom", "pcsxr-drc", "pcsxr-gpu", "pcsxr-spu", "pcsxr-gpu2"
 		};
 		pthread_setname_np(h->id, pcsxr_tnames[type]);
 	}

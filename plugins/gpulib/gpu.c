@@ -1375,4 +1375,10 @@ void SysPrintf(const char *fmt, ...)
 }
 #endif
 
+/* frontend: split unai rendering over two GPU threads (BUILTIN_GPU=dual, async GPU); returns 1 when active */
+int gpulib_split(int on)
+{
+  return gpu_async_enabled(&gpu) ? gpu_async_split(&gpu, on) : 0;
+}
+
 // vim:shiftwidth=2:expandtab

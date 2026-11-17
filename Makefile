@@ -310,14 +310,19 @@ OBJS += plugins/gpulib/renderer_dual.o plugins/dfxvideo/gpulib_if.o plugins/gpu_
 $(OBJDIR)/plugins/dfxvideo/gpulib_if.o: CFLAGS += -fno-strict-aliasing -include plugins/gpulib/renderer_rename.h -DRENDERER_PREFIX=peops
 $(OBJDIR)/plugins/gpu_unai/gpulib_if.o $(OBJDIR)/plugins/gpu_unai/old/if.o: CFLAGS += -DREARMED -DUSE_GPULIB=1 -include plugins/gpulib/renderer_rename.h -DRENDERER_PREFIX=unai
 $(OBJDIR)/plugins/gpu_unai/gpulib_if.o: plugins/gpu_unai/*.h
+# split rendering: a second unai instance (plugins/gpu_unai/gpulib_if_b.cpp), driven by gpu_async on its own thread
+OBJS += plugins/gpu_unai/gpulib_if_b.o
+$(OBJDIR)/plugins/gpu_unai/gpulib_if_b.o: CFLAGS += -DREARMED -DUSE_GPULIB=1 -include plugins/gpulib/renderer_rename.h -DRENDERER_PREFIX=unaib
+$(OBJDIR)/plugins/gpu_unai/gpulib_if_b.o: plugins/gpu_unai/*.h plugins/gpu_unai/gpulib_if.cpp
 # hardware-exact 0.5B+0.5F blending ((B+F)>>1 per channel; the fast form drops both LSBs: white+red = 30, hw 31)
 # and exact texture modulation ((texel * colour8) >> 7; the 5-bit LUT drops the colour's low 3 bits)
 UNAI_ACCURATE ?= 1
 ifeq "$(UNAI_ACCURATE)" "1"
-$(OBJDIR)/plugins/gpu_unai/gpulib_if.o: CFLAGS += -DGPU_UNAI_USE_ACCURATE_BLENDING -DGPU_UNAI_USE_ACCURATE_LIGHTING
+$(OBJDIR)/plugins/gpu_unai/gpulib_if.o $(OBJDIR)/plugins/gpu_unai/gpulib_if_b.o: CFLAGS += -DGPU_UNAI_USE_ACCURATE_BLENDING -DGPU_UNAI_USE_ACCURATE_LIGHTING
 endif
 ifneq ($(DEBUG), 1)
 $(OBJDIR)/plugins/gpu_unai/gpulib_if.o $(OBJDIR)/plugins/gpu_unai/old/if.o: CFLAGS += -O3
+$(OBJDIR)/plugins/gpu_unai/gpulib_if_b.o: CFLAGS += -O3
 endif
 CC_LINK = $(CXX)
 endif

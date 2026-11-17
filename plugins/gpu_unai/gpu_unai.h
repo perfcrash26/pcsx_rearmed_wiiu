@@ -287,7 +287,19 @@ struct gpu_unai_inner_t {
 	                        //  device (320x240), will usually be set to 1
 	                        //  so odd lines are not rendered. (Unless future
 	                        //  full-screen scaling option is in use ..TODO)
+
+	// split rendering (two instances, unai_split): this instance draws lines with (y ^ split_phase) & 1 == 0;
+	// ilace_mask is then 1 in both, split_li gates the same test where unai had none (lines, fills)
+	u8 split_phase;
+	u8 split_li;
 };
+
+// row y skipped: ilace_mask li, and with split rendering (GPU_DUAL builds only) the other instance's rows
+#ifdef GPU_DUAL
+#define SPLIT_SKIP_ROW(inn, y, li) (((y) ^ (inn).split_phase) & (li))
+#else
+#define SPLIT_SKIP_ROW(inn, y, li) ((y) & (li))
+#endif
 
 struct gpu_unai_t {
 	u32 GPU_GP1;

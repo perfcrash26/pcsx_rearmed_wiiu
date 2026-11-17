@@ -189,9 +189,19 @@ void gpuClearImage(PtrUnion packet)
 		return;
 #endif
 		{
+#ifdef GPU_DUAL
+			s32 row = y0;	/* split rendering: rows this instance owns only */
+			const int sli = gpu_unai.inn.split_li, sph = gpu_unai.inn.split_phase;
+#endif
 			y0 = (FRAME_WIDTH - w0)>>1;
 			w0>>=3;
 			do {
+#ifdef GPU_DUAL
+				if ((row++ ^ sph) & sli) {
+					pixel += w0 * 4 + y0;
+					continue;
+				}
+#endif
 				x0=w0;
 				do {
 					pixel[0] = rgb;
