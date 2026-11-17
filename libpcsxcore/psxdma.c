@@ -37,7 +37,7 @@
 void spuInterrupt() {
 	if (HW_DMA4_CHCR & SWAP32(0x01000000))
 	{
-		HW_DMA4_CHCR &= SWAP32(~0x01000000);
+		HW_DMA4_CHCR &= SWAP32(~0x11000000);	// busy + start (sync mode 0)
 		DMA_INTERRUPT(4);
 	}
 }
@@ -51,7 +51,14 @@ void psxDma4(u32 madr, u32 bcr, u32 chcr) { // SPU
 	if (ptr == INVALID_PTR)
 		log_unhandled("bad dma4 madr %x\n", madr);
 
-	words = words_copy = (bcr >> 16) * (bcr & 0xffff);
+	words = (bcr >> 16) * (bcr & 0xffff);
+	if ((chcr & ~0x10000001u) == 0x01000000) {
+		// sync mode 0 (one block, with or without the start bit; the SPU's DMA request starts
+		// it): BCR 0-15 = words, 0 = 0x10000 (ps1-tests spu/memory-transfer). Same as mode 1.
+		words = (bcr & 0xffff) ? (bcr & 0xffff) : 0x10000;
+		chcr = 0x01000200 | (chcr & 1);
+	}
+	words_copy = words;
 	if (words_copy > words_max) {
 		log_unhandled("bad dma4 madr %x bcr %x\n", madr, bcr);
 		words_copy = words_max;
@@ -256,6 +263,8 @@ void psxAbortDma2() {
 	psxRegs.gpuIdleAfter = psxRegs.cycle + 32;
 }
 
+static int otc_irq_pending;
+
 void psxDma6(u32 madr, u32 bcr, u32 chcr) {
 	u32 words, words_max;
 	u32 *mem;
@@ -272,17 +281,22 @@ void psxDma6(u32 madr, u32 bcr, u32 chcr) {
 			return;
 		}
 
-		// already 32-bit size
-		words = bcr;
+		// already 32-bit size; BCR bits 0-15, 0 = 0x10000 words (hw)
+		words = bcr & 0xffff;
+		if (words == 0)
+			words = 0x10000;
+		bcr = words;
 
-		while (bcr-- && mem > (u32 *)psxRegs.ptrs.psxM) {
+		while (--bcr && mem > (u32 *)psxRegs.ptrs.psxM) {
 			*mem-- = SWAP32((madr - 4) & 0xffffff);
 			madr -= 4;
 		}
-		*++mem = SWAP32(0xffffff);
+		*mem = SWAP32(0xffffff);
 
-		// halted
+		// halted: CHCR shows the transfer finished at once, the interrupt comes a little later (hw)
 		psxRegs.cycle += words;
+		HW_DMA6_CHCR &= SWAP32(~0x11000000);
+		otc_irq_pending = 1;
 		set_event(PSXINT_GPUOTCDMA, 16);
 		return;
 	}
@@ -297,9 +311,9 @@ void psxDma6(u32 madr, u32 bcr, u32 chcr) {
 
 void gpuotcInterrupt()
 {
-	if (HW_DMA6_CHCR & SWAP32(0x01000000))
+	if (otc_irq_pending)
 	{
-		HW_DMA6_CHCR &= SWAP32(~0x11000000);
+		otc_irq_pending = 0;
 		DMA_INTERRUPT(6);
 	}
 }
