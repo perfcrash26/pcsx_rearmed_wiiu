@@ -9,6 +9,8 @@ include ../wiiu_common/common.mk
 
 player: common
 	$(PPC_CC) $(PPC_CFLAGS) $(DEFS) $(INCLUDES) -c player.c -o $(OUT).o
-	$(PPC_CC) $(PPC_ARCH) -g -specs=$(WUT_ROOT)/share/wut.specs -L$(WUT_ROOT)/lib -Wl,-Map,$(OUT).map $(FSRAW_LD) $(OUT).o $(COMMON_O) $(CORE_A) -lwut -lm -o $(OUT).elf
-	rm -f $(OUT).o $(COMMON_O)
+	$(PPC_CC) $(PPC_CFLAGS) $(DEFS) $(INCLUDES) -c player_menu.c -o player_menu.o
+	$(PPC_CC) $(PPC_CFLAGS) $(INCLUDES) -c $(COMMON)/ui/ui.c -o ui.o
+	$(PPC_CC) $(PPC_ARCH) -g -specs=$(WUT_ROOT)/share/wut.specs -L$(WUT_ROOT)/lib -Wl,-Map,$(OUT).map $(FSRAW_LD) $(OUT).o player_menu.o ui.o $(COMMON_O) $(CORE_A) -lwut -lm -o $(OUT).elf
+	rm -f $(OUT).o player_menu.o ui.o $(COMMON_O)
 	elf2rpl $(OUT).elf $(OUT).rpx
