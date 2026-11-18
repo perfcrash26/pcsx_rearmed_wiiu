@@ -1,9 +1,12 @@
 /*
- * pcsx_bench GX2 present (config present=1): uploads each emulated frame to a texture and draws it on the TV
- * and GamePad, as a player would. WHBGfxBeginRender waits for the previous swap, so presenting paces the bench
- * to vsync. GPU time comes from bottom-of-pipe timestamps around the draw, read back a frame later (the GPU has
- * finished it by then), so nothing waits for them. Cemu returns all-ones timestamps: they are counted as invalid.
- * Shader: blit.vert/.frag compiled to blit.gsh (same as the nullDC port's blit shader).
+ * GX2 present for pcsx_bench and pcsx_player: draws each emulated frame on the TV and GamePad. The threaded path
+ * (present_thread_start) runs GX2 on its own core and takes frames as GPU copies of PS1 VRAM, CPU copies, or
+ * zero-copy textures over VRAM; the game picture goes through the selected display filter (filters/), with
+ * one-line on-screen text (present_osd). The bench's unthreaded path (present=1) uploads each frame instead.
+ * WHBGfxBeginRender waits for the previous swap, so presenting paces to vsync. GPU time comes from bottom-of-pipe
+ * timestamps around the draw, read back a frame later (the GPU has finished it by then), so nothing waits for
+ * them. Cemu returns all-ones timestamps: they are counted as invalid.
+ * Shaders: blit.vert/.frag compiled to blit.gsh (blit_gsh.c); the filters in filters_gsh.c (filters/build.sh).
  */
 #ifdef __WIIU__
 #include <stdint.h>

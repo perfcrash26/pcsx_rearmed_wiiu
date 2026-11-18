@@ -1,25 +1,31 @@
 /*
  * pcsx_player: a playable Wii U frontend for the pcsx_rearmed libretro core:
  *   - GPU thread on core 2 (gpu_thread_rendering, the core's default "auto"), CD read-ahead 12 (the default)
- *   - GX2 present on its own thread, core 0 (present_gx2.c): each flip is copied by the GPU (zc=1: zero-copy)
+ *   - GX2 present on its own thread, core 0 (present_gx2.c): each flip is copied by the GPU, shown through the
+ *     selected display filter
  *   - AX audio output, emulation paced by the audio clock (audio_ax.c)
  *   - unai renderer (BUILTIN_GPU=dual lets config.txt pick peops instead)
  * The core gets every option's default the way RetroArch passes them (RETRO_ENVIRONMENT_SET_VARIABLES).
  *
- * Files: sd:/wiiu/pcsx/ games/ (cue/chd/pbp/iso/bin/exe; also sd:/wiiu/pcsx_bench/games), saves/ (memory
- * cards per game serial), system/ (BIOS: scph*.bin, optional; HLE otherwise), config.txt, last.txt.
+ * Files: sd:/wiiu/pcsx/ games/ (cue/chd/pbp/iso/exe/m3u, one level of subfolders; also sd:/wiiu/pcsx_bench/games),
+ * saves/ (memory cards per game serial, save states), system/ (BIOS: scph*.bin, optional; HLE otherwise),
+ * config.txt, last.txt. A wuhb can bundle fs:/vol/content/player-defaults.txt (read before config.txt).
  * Controls: positions as on a PS1 pad (B Cross, A Circle, Y Square, X Triangle), L/R L1/R1, ZL/ZR L2/R2,
  * + Start, - Select, sticks and stick clicks. GamePad or Pro Controller. Hold - and + for 1 s: save and quit.
  * Hold - and press L: save a state (saves/<game>.state); hold - and press R: load it.
  * Hold - and press ZR / ZL: next / previous display filter; hold - and press Y: PS1 dithering on/off (shown for 2 s).
- * config.txt: opt.<core option>=<value>, gpu=unai|peops, flip=0|3 (default 3), analog=1 (DualShock), fsraw=0|1
- * (default 1: disc reads below Aroma's FS hooks), preload=1 (whole disc image in RAM at load), and for tests
- * autostart=<n> (list index, 1-based), menu_auto=<n> (launcher shown n frames, then the selection starts) and
- * exit_frames=<n> (then quit; logs CEMU_RUN_DONE).
- * filter=bilinear|nearest|dedither|xbr|xbr_hi|raa: display filter (default bilinear; see present_gx2.h).
- * test_hold=<n>: stop emulating at frame n, show the held frame with each filter for test_filter_ms (default 4000),
- * logging "FILTER <k> <name>" as each one goes up (for screenshots), then quit.
- * test_toggle=<n>: at frame n, step the filter and toggle dithering as the combos do (logs "FILTER 0 toggle").
+ *
+ * config.txt (key=value):
+ *   opt.<core option>=<value>; gpu=unai|peops; analog=1 (DualShock); filter=bilinear|nearest|dedither|xbr|xbr_hi|raa
+ *   flip=0|3 (default 3: delayed flip), defer=<n> (deferred JIT compiles per frame, default 5), split=1 (unai on two
+ *   GPU threads), snap=1 (flips taken on the GPU thread), gpucopy=0 (CPU copy at flip), zc=1 (zero-copy present),
+ *   zcs=0|1 (with zc=1: copy single-buffered flips, default 1), fsraw=0|1 (default 1: disc reads below Aroma's FS
+ *   hooks), preload=1 (whole disc image in RAM at load)
+ * tests: autostart=<n> (list index, 1-based), menu_auto=<n> (launcher shown n frames, then the selection starts),
+ *   exit_frames=<n> (then quit; logs CEMU_RUN_DONE), test_save=<frame> / test_load=<frame> (save / load a state),
+ *   test_hold=<n> (stop at frame n, show it with each filter for test_filter_ms, default 4000, logging
+ *   "FILTER <k> <name>"; then quit), test_toggle=<n> (at frame n, step the filter and toggle dithering as the
+ *   combos do, logs "FILTER 0 toggle")
  */
 #include <stdarg.h>
 #include <stdint.h>

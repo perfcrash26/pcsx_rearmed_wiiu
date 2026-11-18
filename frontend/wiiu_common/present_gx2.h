@@ -1,4 +1,4 @@
-/* pcsx_bench GX2 present, see present_gx2.c */
+/* GX2 present for pcsx_bench and pcsx_player, see present_gx2.c */
 #ifndef PRESENT_GX2_H
 #define PRESENT_GX2_H
 #include <stddef.h>
