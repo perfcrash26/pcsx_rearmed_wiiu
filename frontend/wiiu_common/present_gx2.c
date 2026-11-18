@@ -32,13 +32,30 @@
 #include <coreinit/mutex.h>
 #include "present_gx2.h"
 
-extern const uint8_t blit_gsh[];
+extern const uint8_t blit_gsh[], filters_gsh[];
 void GX2SampleBottomGPUCycle(uint64_t *out);
 
 #define TEX_W 1024
 #define TEX_H 512
 
 static WHBGfxShaderGroup group;
+/* display filters: filters/<name>.frag, built into filters_gsh by filters/build.sh (one shader group each; group 0
+ * there is the plain blit again, unused). Filter shaders read the source point-sampled and keep neighbour fetches
+ * inside the picture with the u_rect uniform. */
+static const struct {
+	const char *name;
+	int gsh;	/* shader group in filters_gsh, 0 = the plain blit (blit_gsh) */
+	int point;	/* point sampling (else bilinear) */
+} filters[PRESENT_FILTERS] = {
+	{ "bilinear", 0, 0 }, { "nearest", 0, 1 }, { "dedither", 1, 1 }, { "xbr", 2, 1 }, { "xbr_hi", 3, 1 }, { "raa", 4, 1 },
+};
+#define FILTER_GROUPS 5
+volatile int present_filter;
+static volatile int redraw_req;	/* redraw the last frame: new filter or on-screen text */
+static WHBGfxShaderGroup fgroups[FILTER_GROUPS];
+static int fgroups_ok;
+static GX2Sampler point_sampler;
+static void osd_init(void);
 static GX2RBuffer pos_buf, uv_buf;
 static GX2Texture tex;
 static GX2Sampler sampler;
@@ -62,6 +79,18 @@ int present_init(void)
 	WHBGfxInitShaderAttribute(&group, "a_pos", 0, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
 	WHBGfxInitShaderAttribute(&group, "a_uv", 1, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
 	WHBGfxInitFetchShader(&group);
+	{
+		int k;
+		fgroups_ok = 1;
+		for (k = 1; k < FILTER_GROUPS && fgroups_ok; k++) {
+			fgroups_ok = WHBGfxLoadGFDShaderGroup(&fgroups[k], k, filters_gsh);
+			if (fgroups_ok) {
+				WHBGfxInitShaderAttribute(&fgroups[k], "a_pos", 0, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
+				WHBGfxInitShaderAttribute(&fgroups[k], "a_uv", 1, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
+				WHBGfxInitFetchShader(&fgroups[k]);
+			}
+		}
+	}
 
 	pos_buf.flags = uv_buf.flags = GX2R_RESOURCE_BIND_VERTEX_BUFFER | GX2R_RESOURCE_USAGE_CPU_READ |
 				       GX2R_RESOURCE_USAGE_CPU_WRITE | GX2R_RESOURCE_USAGE_GPU_READ;
@@ -92,7 +121,9 @@ int present_init(void)
 	memset(tex.surface.image, 0, tex.surface.imageSize);
 	GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, tex.surface.image, tex.surface.imageSize);
 	GX2InitSampler(&sampler, GX2_TEX_CLAMP_MODE_CLAMP, GX2_TEX_XY_FILTER_MODE_LINEAR);
+	GX2InitSampler(&point_sampler, GX2_TEX_CLAMP_MODE_CLAMP, GX2_TEX_XY_FILTER_MODE_POINT);
 
+	osd_init();
 	ts = MEMAllocFromDefaultHeapEx(4 * sizeof(uint64_t), 64);
 	memset(ts, 0, 4 * sizeof(uint64_t));
 	DCFlushRange(ts, 4 * sizeof(uint64_t));
@@ -121,23 +152,178 @@ static void set_uv(unsigned w, unsigned h)
 	set_uv_rect(0, 0, w, h);
 }
 
-static GX2RBuffer status_uv_buf;
-static void draw_tex_uv(GX2Texture *t, GX2RBuffer *uvb);
-static void draw_tex(GX2Texture *t)
+const char *present_filter_name(int f)
 {
-	draw_tex_uv(t, &uv_buf);
+	return f >= 0 && f < PRESENT_FILTERS ? filters[f].name : "?";
 }
 
+void present_filter_set(int f)
+{
+	present_filter = f >= 0 && f < PRESENT_FILTERS ? f : 0;
+	redraw_req = 1;
+}
+
+int present_filter_parse(const char *name)
+{
+	int k;
+	for (k = 0; k < PRESENT_FILTERS; k++)
+		if (!strcmp(name, filters[k].name))
+			return k;
+	return 0;
+}
+
+/* ---- on-screen text (present_osd): one line in a 5x7 font, top left of the picture, for OSD_SECS ---- */
+#define OSD_W 128	/* 21 characters */
+#define OSD_H 16
+#define OSD_SECS 2
+static const uint8_t osd_font[][8] = {	/* char, then 7 rows of 5 bits (bit 4 = left) */
+	{ 'A', 0x0e, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11 }, { 'B', 0x1e, 0x11, 0x11, 0x1e, 0x11, 0x11, 0x1e },
+	{ 'C', 0x0e, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0e }, { 'D', 0x1e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1e },
+	{ 'E', 0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x1f }, { 'F', 0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x10 },
+	{ 'G', 0x0e, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0f }, { 'H', 0x11, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11 },
+	{ 'I', 0x0e, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0e }, { 'J', 0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0c },
+	{ 'K', 0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11 }, { 'L', 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1f },
+	{ 'M', 0x11, 0x1b, 0x15, 0x15, 0x11, 0x11, 0x11 }, { 'N', 0x11, 0x11, 0x19, 0x15, 0x13, 0x11, 0x11 },
+	{ 'O', 0x0e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e }, { 'P', 0x1e, 0x11, 0x11, 0x1e, 0x10, 0x10, 0x10 },
+	{ 'Q', 0x0e, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0d }, { 'R', 0x1e, 0x11, 0x11, 0x1e, 0x14, 0x12, 0x11 },
+	{ 'S', 0x0f, 0x10, 0x10, 0x0e, 0x01, 0x01, 0x1e }, { 'T', 0x1f, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04 },
+	{ 'U', 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e }, { 'V', 0x11, 0x11, 0x11, 0x11, 0x11, 0x0a, 0x04 },
+	{ 'W', 0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0a }, { 'X', 0x11, 0x11, 0x0a, 0x04, 0x0a, 0x11, 0x11 },
+	{ 'Y', 0x11, 0x11, 0x0a, 0x04, 0x04, 0x04, 0x04 }, { 'Z', 0x1f, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1f },
+	{ '0', 0x0e, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0e }, { '1', 0x04, 0x0c, 0x04, 0x04, 0x04, 0x04, 0x0e },
+	{ '2', 0x0e, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1f }, { '3', 0x1f, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0e },
+	{ '4', 0x02, 0x06, 0x0a, 0x12, 0x1f, 0x02, 0x02 }, { '5', 0x1f, 0x10, 0x1e, 0x01, 0x01, 0x11, 0x0e },
+	{ '6', 0x06, 0x08, 0x10, 0x1e, 0x11, 0x11, 0x0e }, { '7', 0x1f, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08 },
+	{ '8', 0x0e, 0x11, 0x11, 0x0e, 0x11, 0x11, 0x0e }, { '9', 0x0e, 0x11, 0x11, 0x0f, 0x01, 0x02, 0x0c },
+	{ ':', 0x00, 0x0c, 0x0c, 0x00, 0x0c, 0x0c, 0x00 }, { '-', 0x00, 0x00, 0x00, 0x1f, 0x00, 0x00, 0x00 },
+	{ '_', 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1f },
+};
+static GX2Texture osd_tex;
+static GX2RBuffer osd_pos_buf, osd_uv_buf;
+static char osd_text[OSD_W / 6 + 1];
+static OSMutex osd_lock;	/* osd_text and osd_req */
+__attribute__((constructor)) static void osd_lock_init(void)
+{
+	OSInitMutex(&osd_lock);	/* before main: present_osd may come from any thread, before present_init */
+}
+static volatile unsigned osd_req, osd_done;	/* requests from the emulation thread, served on the GX2 thread */
+static OSTime osd_until;
+static int osd_ok;
+
+/* the box: top left of the 4:3 picture, the texture at 3x on the TV, cut to the text's width (w texels) */
+static void osd_set_width(unsigned w)
+{
+	float x1 = -0.72f + 0.60f * w / OSD_W, u1 = (float)w / OSD_W;
+	float pos[] = { -0.72f, 0.80f, x1, 0.80f, x1, 0.93f, -0.72f, 0.93f };
+	float uv[] = { 0.0f, 1.0f, u1, 1.0f, u1, 0.0f, 0.0f, 0.0f };
+	memcpy(GX2RLockBufferEx(&osd_pos_buf, 0), pos, sizeof(pos));
+	GX2RUnlockBufferEx(&osd_pos_buf, 0);
+	memcpy(GX2RLockBufferEx(&osd_uv_buf, 0), uv, sizeof(uv));
+	GX2RUnlockBufferEx(&osd_uv_buf, 0);
+}
+
+static void osd_init(void)
+{
+	memset(&osd_tex, 0, sizeof(osd_tex));
+	osd_tex.surface.width = OSD_W;
+	osd_tex.surface.height = OSD_H;
+	osd_tex.surface.depth = 1;
+	osd_tex.surface.mipLevels = 1;
+	osd_tex.surface.dim = GX2_SURFACE_DIM_TEXTURE_2D;
+	osd_tex.surface.format = GX2_SURFACE_FORMAT_UNORM_R5_G6_B5;
+	osd_tex.surface.tileMode = GX2_TILE_MODE_LINEAR_ALIGNED;
+	osd_tex.surface.use = GX2_SURFACE_USE_TEXTURE;
+	osd_tex.viewNumSlices = 1;
+	osd_tex.viewNumMips = 1;
+	osd_tex.compMap = 0x02010005;
+	GX2CalcSurfaceSizeAndAlignment(&osd_tex.surface);
+	GX2InitTextureRegs(&osd_tex);
+	osd_tex.surface.image = MEMAllocFromDefaultHeapEx(osd_tex.surface.imageSize, osd_tex.surface.alignment);
+	if (!osd_tex.surface.image)
+		return;
+	osd_pos_buf.flags = osd_uv_buf.flags = GX2R_RESOURCE_BIND_VERTEX_BUFFER | GX2R_RESOURCE_USAGE_CPU_READ |
+					       GX2R_RESOURCE_USAGE_CPU_WRITE | GX2R_RESOURCE_USAGE_GPU_READ;
+	osd_pos_buf.elemSize = osd_uv_buf.elemSize = 8;
+	osd_pos_buf.elemCount = osd_uv_buf.elemCount = 4;
+	if (!GX2RCreateBuffer(&osd_pos_buf) || !GX2RCreateBuffer(&osd_uv_buf))
+		return;
+	osd_set_width(OSD_W);
+	osd_ok = 1;
+}
+
+/* GX2 thread: render a requested line into the texture */
+static void osd_serve(void)
+{
+	uint16_t *img = osd_tex.surface.image;
+	unsigned pitch = osd_tex.surface.pitch, x, y, i, k, n;
+	char text[sizeof(osd_text)];
+	if (!osd_ok || osd_done == osd_req)
+		return;
+	OSLockMutex(&osd_lock);
+	osd_done = osd_req;
+	memcpy(text, osd_text, sizeof(text));
+	OSUnlockMutex(&osd_lock);
+	memset(img, 0, osd_tex.surface.imageSize);	/* black box */
+	n = strlen(text);
+	for (i = 0; i < n; i++)
+		for (k = 0; k < sizeof(osd_font) / sizeof(osd_font[0]); k++)
+			if (osd_font[k][0] == (uint8_t)text[i]) {
+				for (y = 0; y < 7; y++)
+					for (x = 0; x < 5; x++)
+						if (osd_font[k][1 + y] & (0x10 >> x))
+							img[(y + 4) * pitch + 2 + i * 6 + x] = 0xffff;
+				break;
+			}
+	GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, img, osd_tex.surface.imageSize);
+	osd_set_width(n && 4 + n * 6 < OSD_W ? 4 + n * 6 : OSD_W);
+	osd_until = OSGetSystemTime() + OSSecondsToTicks(OSD_SECS);
+}
+
+/* show one line (upper case, digits, : - _) on the TV and GamePad for OSD_SECS; any thread */
+void present_osd(const char *text)
+{
+	OSLockMutex(&osd_lock);
+	snprintf(osd_text, sizeof(osd_text), "%s", text);
+	osd_req++;
+	OSUnlockMutex(&osd_lock);
+	redraw_req = 1;
+}
+
+static GX2RBuffer status_uv_buf;
+static void draw_quad(GX2Texture *t, GX2RBuffer *posb, GX2RBuffer *uvb, WHBGfxShaderGroup *g, GX2Sampler *s);
 static void draw_tex_uv(GX2Texture *t, GX2RBuffer *uvb)
 {
 	WHBGfxClearColor(0, 0, 0, 1);
-	GX2SetFetchShader(&group.fetchShader);
-	GX2SetVertexShader(group.vertexShader);
-	GX2SetPixelShader(group.pixelShader);
-	GX2RSetAttributeBuffer(&pos_buf, 0, pos_buf.elemSize, 0);
+	draw_quad(t, &pos_buf, uvb, &group, &sampler);
+}
+
+/* the game picture through the selected filter, and the on-screen text while it's up */
+static void draw_tex(GX2Texture *t)
+{
+	int f = present_filter;
+	WHBGfxShaderGroup *g = filters[f].gsh && fgroups_ok ? &fgroups[filters[f].gsh] : &group;
+	WHBGfxClearColor(0, 0, 0, 1);
+	GX2SetDepthOnlyControl(FALSE, FALSE, GX2_COMPARE_FUNC_ALWAYS);	/* the text quad lies at the picture's depth */
+	draw_quad(t, &pos_buf, &uv_buf, g, filters[f].point ? &point_sampler : &sampler);
+	if (osd_ok && osd_until && OSGetSystemTime() < osd_until)
+		draw_quad(&osd_tex, &osd_pos_buf, &osd_uv_buf, &group, &point_sampler);
+}
+
+static void draw_quad(GX2Texture *t, GX2RBuffer *posb, GX2RBuffer *uvb, WHBGfxShaderGroup *g, GX2Sampler *s)
+{
+	GX2UniformVar *rect;
+	GX2SetFetchShader(&g->fetchShader);
+	GX2SetVertexShader(g->vertexShader);
+	GX2SetPixelShader(g->pixelShader);
+	if (g != &group && (rect = GX2GetPixelUniformVar(g->pixelShader, "u_rect"))) {
+		float r[4] = { (uv_x + 0.5f) / TEX_W, (uv_y + 0.5f) / TEX_H, (uv_x + uv_w - 0.5f) / TEX_W,
+			       (uv_y + uv_h - 0.5f) / TEX_H };
+		GX2SetPixelUniformReg(rect->offset, 4, (uint32_t *)r);
+	}
+	GX2RSetAttributeBuffer(posb, 0, posb->elemSize, 0);
 	GX2RSetAttributeBuffer(uvb, 1, uvb->elemSize, 0);
-	GX2SetPixelTexture(t, group.pixelShader->samplerVars[0].location);
-	GX2SetPixelSampler(&sampler, group.pixelShader->samplerVars[0].location);
+	GX2SetPixelTexture(t, g->pixelShader->samplerVars[0].location);
+	GX2SetPixelSampler(s, g->pixelShader->samplerVars[0].location);
 	GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, 4, 0, 1);
 }
 
@@ -622,7 +808,7 @@ static int gx2_thread_main(int argc, void *argv)
 		uint64_t *prev, *cur;
 		const void *zv = NULL;
 		unsigned zx = 0, zy = 0, zw = 0, zh = 0;
-		int d, fresh;
+		int d, fresh, osd_end;
 		/* a status-only redraw at least every 100 ms, so the GamePad moves in runs without a picture; no sleep while a
 		 * frame or a GPU copy is waiting (the event may have been taken by the swap wait) */
 		if (slot_ready < 0 && gc_state != GC_PENDING)
@@ -647,8 +833,13 @@ static int gx2_thread_main(int argc, void *argv)
 			zh = z_h;
 		}
 		OSUnlockMutex(&slot_lock);
-		if (!fresh && !status_dirty)
+		osd_end = osd_until && OSGetSystemTime() >= osd_until;
+		if (!fresh && !status_dirty && !redraw_req && !osd_end)
 			continue;
+		if (osd_end)
+			osd_until = 0;	/* this redraw takes the text off, also with no new frames (paused, in a menu) */
+		redraw_req = 0;
+		osd_serve();
 		if (status_dirty)
 			status_upload();
 		t0 = OSGetSystemTime();

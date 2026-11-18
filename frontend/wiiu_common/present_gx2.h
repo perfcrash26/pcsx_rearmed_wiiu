@@ -4,6 +4,15 @@
 #include <stddef.h>
 #include <stdint.h>
 int present_init(void);
+/* display filter for the game picture: 0 bilinear (default), 1 nearest, 2 dedither, 3 xbr (xBR-lv2), 4 xbr_hi (xBR on
+ * strong edges only), 5 raa (reverse AA); shaders in filters/. present_filter_set redraws the last frame with it. */
+#define PRESENT_FILTERS 6
+extern volatile int present_filter;
+void present_filter_set(int f);
+int present_filter_parse(const char *name);	/* by name; unknown -> 0 */
+const char *present_filter_name(int f);
+/* one line of text (upper case, digits, : - _) over the picture for 2 s */
+void present_osd(const char *text);
 void present_frame(const void *data, unsigned w, unsigned h, size_t pitch, int rgb565);
 int present_stats(char *out, int size, uint64_t window_us);
 void present_shutdown(void);

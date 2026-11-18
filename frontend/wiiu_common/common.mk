@@ -23,7 +23,7 @@ else
 FSRAW_O  :=
 FSRAW_LD :=
 endif
-COMMON_O := present_gx2.o audio_ax.o blit_gsh.o $(FSRAW_O)
+COMMON_O := present_gx2.o audio_ax.o blit_gsh.o filters_gsh.o $(FSRAW_O)
 
 .PHONY: common
 
@@ -32,3 +32,4 @@ common:
 	$(PPC_CC) $(PPC_CFLAGS) -c $(COMMON)/audio_ax.c -o audio_ax.o
 	$(if $(FSRAW_O),$(PPC_CC) $(PPC_CFLAGS) -c $(COMMON)/fsraw_wiiu.c -o fsraw_wiiu.o)
 	$(PPC_CC) $(PPC_ARCH) -c $(COMMON)/blit_gsh.c -o blit_gsh.o
+	$(PPC_CC) $(PPC_ARCH) -c $(COMMON)/filters_gsh.c -o filters_gsh.o

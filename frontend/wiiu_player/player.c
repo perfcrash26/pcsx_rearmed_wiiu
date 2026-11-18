@@ -11,10 +11,15 @@
  * Controls: positions as on a PS1 pad (B Cross, A Circle, Y Square, X Triangle), L/R L1/R1, ZL/ZR L2/R2,
  * + Start, - Select, sticks and stick clicks. GamePad or Pro Controller. Hold - and + for 1 s: save and quit.
  * Hold - and press L: save a state (saves/<game>.state); hold - and press R: load it.
+ * Hold - and press ZR / ZL: next / previous display filter; hold - and press Y: PS1 dithering on/off (shown for 2 s).
  * config.txt: opt.<core option>=<value>, gpu=unai|peops, flip=0|3 (default 3), analog=1 (DualShock), fsraw=0|1
  * (default 1: disc reads below Aroma's FS hooks), preload=1 (whole disc image in RAM at load), and for tests
  * autostart=<n> (list index, 1-based), menu_auto=<n> (launcher shown n frames, then the selection starts) and
  * exit_frames=<n> (then quit; logs CEMU_RUN_DONE).
+ * filter=bilinear|nearest|dedither|xbr|xbr_hi|raa: display filter (default bilinear; see present_gx2.h).
+ * test_hold=<n>: stop emulating at frame n, show the held frame with each filter for test_filter_ms (default 4000),
+ * logging "FILTER <k> <name>" as each one goes up (for screenshots), then quit.
+ * test_toggle=<n>: at frame n, step the filter and toggle dithering as the combos do (logs "FILTER 0 toggle").
  */
 #include <stdarg.h>
 #include <stdint.h>
@@ -125,6 +130,31 @@ static const char *get_opt(const char *key)
 	return NULL;
 }
 
+/* in-game display controls (- ZR / - ZL / - Y): the name goes up on screen for 2 s */
+static int vars_updated;	/* an option changed: the core rereads them (GET_VARIABLE_UPDATE) on its next frame */
+static void filter_step(int d)
+{
+	int f = (present_filter + d + PRESENT_FILTERS) % PRESENT_FILTERS;
+	char t[32], *p;
+	present_filter_set(f);
+	snprintf(t, sizeof(t), "FILTER: %s", present_filter_name(f));
+	for (p = t; *p; p++)
+		if (*p >= 'a' && *p <= 'z')
+			*p -= 'a' - 'A';
+	present_osd(t);
+	plog("filter: %s", present_filter_name(f));
+}
+
+static void dither_toggle(void)
+{
+	const char *v = get_opt("pcsx_rearmed_dithering");
+	int was_on = !v || strcmp(v, "disabled");
+	set_opt("pcsx_rearmed_dithering", was_on ? "disabled" : "enabled");
+	vars_updated = 1;
+	present_osd(was_on ? "DITHER: OFF" : "DITHER: ON");
+	plog("dithering: %s", was_on ? "off" : "on");
+}
+
 /* "Description; default|other|..." -> default */
 static void take_defaults(const struct retro_variable *v)
 {
@@ -170,6 +200,7 @@ static int cfg_split;	/* split=1: unai over two GPU threads (cores 2 and 0) */
 static int cfg_zc;
 static int cfg_defer = 5, cfg_snap, cfg_unai = 1, cfg_flip = 3, cfg_analog = 0, cfg_autostart = 0, cfg_exit_frames = 0, cfg_menu_auto = 0;
 static int cfg_test_save = 0, cfg_test_load = 0;	/* test: save a state at frame N, load it at frame M */
+static int cfg_test_hold = 0, cfg_test_filter_ms = 4000, cfg_test_toggle = 0;
 static char cfg_overrides[MAX_OPTS][2][64];
 static int n_overrides;
 
@@ -238,6 +269,14 @@ static void read_config_file(const char *path)
 			cfg_exit_frames = atoi(eq);
 		else if (!strcmp(buf, "test_save"))
 			cfg_test_save = atoi(eq);
+		else if (!strcmp(buf, "filter"))
+			present_filter = present_filter_parse(eq);
+		else if (!strcmp(buf, "test_hold"))
+			cfg_test_hold = atoi(eq);
+		else if (!strcmp(buf, "test_filter_ms"))
+			cfg_test_filter_ms = atoi(eq);
+		else if (!strcmp(buf, "test_toggle"))
+			cfg_test_toggle = atoi(eq);
 		else if (!strcmp(buf, "test_load"))
 			cfg_test_load = atoi(eq);
 		else if (!strcmp(buf, "menu_auto"))
@@ -301,7 +340,8 @@ static bool environment(unsigned cmd, void *data)
 		return v->value != NULL;
 	}
 	case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
-		*(bool *)data = false;
+		*(bool *)data = vars_updated;
+		vars_updated = 0;
 		return true;
 	case RETRO_ENVIRONMENT_GET_CAN_DUPE:
 		*(bool *)data = true;
@@ -437,11 +477,14 @@ static void read_pads(void)
 		for (m = pro_map; m->from; m++)
 			if (ks.pro.hold & m->from)
 				pad_bits |= 1u << m->to;
-		/* the menu combos look at GamePad bits: - + (quit), - L / - R (states) */
+		/* the menu combos look at GamePad bits: - + (quit), - L / - R (states), - ZR / ZL / Y (filter, dithering) */
 		vpad_hold_raw |= (ks.pro.hold & WPAD_PRO_BUTTON_MINUS ? VPAD_BUTTON_MINUS : 0) |
 				 (ks.pro.hold & WPAD_PRO_BUTTON_PLUS ? VPAD_BUTTON_PLUS : 0) |
 				 (ks.pro.hold & WPAD_PRO_BUTTON_L ? VPAD_BUTTON_L : 0) |
-				 (ks.pro.hold & WPAD_PRO_BUTTON_R ? VPAD_BUTTON_R : 0);
+				 (ks.pro.hold & WPAD_PRO_BUTTON_R ? VPAD_BUTTON_R : 0) |
+				 (ks.pro.hold & WPAD_PRO_TRIGGER_ZR ? VPAD_BUTTON_ZR : 0) |
+				 (ks.pro.hold & WPAD_PRO_TRIGGER_ZL ? VPAD_BUTTON_ZL : 0) |
+				 (ks.pro.hold & WPAD_PRO_BUTTON_Y ? VPAD_BUTTON_Y : 0);
 		if (!pad_axis[0][0] && !pad_axis[0][1]) {
 			pad_axis[0][0] = axis(ks.pro.leftStick.x);
 			pad_axis[0][1] = axis(-ks.pro.leftStick.y);
@@ -715,8 +758,8 @@ int main(int argc, char **argv)
 	mkdir(sys_dir, 0777);
 	mkdir(save_dir, 0777);
 	read_config();
-	plog("pcsx_player start: build=%s gpu=%s flip=%d analog=%d snap=%d defer=%d zc=%d zcs=%d fsraw=%d preload=%d", BENCH_BUILD,
-	     cfg_unai ? "unai" : "peops", cfg_flip, cfg_analog, cfg_snap, cfg_defer, cfg_zc, present_zc_single, wiiu_fsraw_on,
+	plog("pcsx_player start: build=%s gpu=%s flip=%d analog=%d snap=%d defer=%d zc=%d filter=%s zcs=%d fsraw=%d preload=%d", BENCH_BUILD,
+	     cfg_unai ? "unai" : "peops", cfg_flip, cfg_analog, cfg_snap, cfg_defer, cfg_zc, present_filter_name(present_filter), present_zc_single, wiiu_fsraw_on,
 	     &pcsxr_wiiu_cd_preload ? pcsxr_wiiu_cd_preload : -1);
 
 	scan(HOME_DIR "/games", 0);
@@ -795,10 +838,31 @@ int main(int argc, char **argv)
 				state_save();
 			if ((now & VPAD_BUTTON_MINUS) && (pressed & VPAD_BUTTON_R))
 				state_load();
+			if ((now & VPAD_BUTTON_MINUS) && (pressed & VPAD_BUTTON_ZR))
+				filter_step(1);
+			if ((now & VPAD_BUTTON_MINUS) && (pressed & VPAD_BUTTON_ZL))
+				filter_step(-1);
+			if ((now & VPAD_BUTTON_MINUS) && (pressed & VPAD_BUTTON_Y))
+				dither_toggle();
+			if (cfg_test_toggle && frames == cfg_test_toggle) {
+				filter_step(1);
+				dither_toggle();
+				plog("FILTER 0 toggle");
+			}
 			if (cfg_test_save && frames == cfg_test_save)
 				state_save();
 			if (cfg_test_load && frames == cfg_test_load)
 				state_load();
+		}
+		if (cfg_test_hold && frames >= cfg_test_hold) {
+			int k;
+			plog("test_hold: frame %d held", frames);
+			for (k = 0; k < PRESENT_FILTERS; k++) {
+				present_filter_set(k);
+				plog("FILTER %d %s", k, present_filter_name(k));
+				OSSleepTicks(OSMillisecondsToTicks(cfg_test_filter_ms));
+			}
+			break;
 		}
 		frame_raw = 0;
 		if (&lightrec_frame_compiles)
