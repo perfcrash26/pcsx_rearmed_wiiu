@@ -240,10 +240,14 @@ static void live_value(const char *k, char *out, size_t n)
 		snprintf(out, n, "%s", present_filter_name(present_filter));
 	else if (!strcmp(k, "gpu"))
 		snprintf(out, n, "%s", cfg_unai ? "unai" : "peops");
-	else if (!strcmp(k, "pad1"))
+	else if (!strncmp(k, "pad", 3) && k[3] >= '1' && k[3] <= '4' && !k[4]) {
 		for (i = 0; i < 3; i++)
-			if (cfg_pad1 == pad_devs[i])
+			if (cfg_pad[k[3] - '1'] == pad_devs[i])
 				snprintf(out, n, "%s", pad_names[i]);
+	} else if (!strcmp(k, "padmap"))
+		snprintf(out, n, "%s", cfg_padmap ? "separate" : "shared");
+	else if (!strcmp(k, "rumble"))
+		snprintf(out, n, "%s", cfg_rumble ? "on" : "off");
 }
 
 static void apply_key(const char *k, const char *v)
@@ -263,13 +267,18 @@ static void apply_key(const char *k, const char *v)
 		present_filter_set(present_filter_parse(v));
 	else if (!strcmp(k, "gpu"))
 		cfg_unai = strcmp(v, "peops") != 0;
-	else if (!strcmp(k, "pad1"))
+	else if (!strncmp(k, "pad", 3) && k[3] >= '1' && k[3] <= '4' && !k[4]) {
+		int p = k[3] - '1';
 		for (i = 0; i < 3; i++)
-			if (!strcmp(v, pad_names[i]) && cfg_pad1 != pad_devs[i]) {
-				cfg_pad1 = pad_devs[i];
+			if (!strcmp(v, pad_names[i]) && cfg_pad[p] != pad_devs[i]) {
+				cfg_pad[p] = pad_devs[i];
 				if (game_loaded)
-					retro_set_controller_port_device(0, cfg_pad1);
+					retro_set_controller_port_device(p, cfg_pad[p]);
 			}
+	} else if (!strcmp(k, "padmap"))
+		cfg_padmap = !strcmp(v, "separate");
+	else if (!strcmp(k, "rumble"))
+		cfg_rumble = !strcmp(v, "on");
 }
 
 /* before a layer first overrides a key, remember what it was (the core default or config.txt) */
@@ -516,12 +525,31 @@ static int page_display(kvs *scope)
 	return rows_page("Display", scope, rows_buf, n);
 }
 
+static const char *const padmap_vals[] = { "shared", "separate" };
+static const char *const padmap_labels[] = { "GamePad + controller 1", "GamePad alone" };
+static const char *const onoff_vals[] = { "on", "off" };
+static const char *const onoff_labels[] = { "On", "Off" };
+
 static int page_controls(kvs *scope)
 {
-	row_frontend(&rows_buf[0], "pad1", "Controller (player 1)",
-		     "DualShock for games that use the analog sticks (Ape Escape and others); Standard for the rest. Applies at once.",
-		     3, pad_names, pad_labels, 0);
-	return rows_page("Controls", scope, rows_buf, 1);
+	static const char *const pad_keys[] = { "pad1", "pad2", "pad3", "pad4" };
+	static const char *const pad_rows[] = { "Player 1", "Player 2", "Player 3", "Player 4" };
+	int n = 0, p;
+	for (p = 0; p < 4; p++)
+		row_frontend(&rows_buf[n++], pad_keys[p], pad_rows[p],
+			     "Controller type: DualShock for games that use the analog sticks (Ape Escape and others), Standard for the rest. Applies at once.",
+			     3, pad_names, pad_labels, 0);
+	row_frontend(&rows_buf[n++], "padmap", "Player 1 is",
+		     "GamePad + controller 1: one Pro or Classic Controller alone plays player 1; the next ones are players 2-4. GamePad alone: Wii Remote controllers 1-3 are players 2-4.",
+		     2, padmap_vals, padmap_labels, 0);
+	if (row_core(&rows_buf[n], core_def("pcsx_rearmed_multitap"), 0)) {
+		rows_buf[n].help = "Players 3 and 4 need a multitap on port 1 (only games that support one). Applies at the next game start or reset.";
+		n++;
+	}
+	row_frontend(&rows_buf[n++], "rumble", "Rumble",
+		     "DualShock vibration on the GamePad and Pro Controllers (Classic Controllers have no motor). Needs the DualShock controller type.",
+		     2, onoff_vals, onoff_labels, 0);
+	return rows_page("Controls", scope, rows_buf, n);
 }
 
 static int page_system(kvs *scope)
@@ -619,7 +647,7 @@ static int page_settings(kvs *scope)
 	items[0].label = "Display";
 	items[0].help = "Display filter and dithering.";
 	items[1].label = "Controls";
-	items[1].help = "Controller type (DualShock for analog games).";
+	items[1].help = "Controller types for players 1-4, which controller is player 1, multitap, rumble.";
 	items[2].label = "System";
 	items[2].help = "BIOS, region and renderer.";
 	items[3].label = "Advanced";

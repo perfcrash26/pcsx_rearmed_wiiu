@@ -19,7 +19,9 @@ extern const struct retro_core_option_v2_category *core_opt_cats;
 
 /* frontend settings the menus change */
 extern int cfg_unai;		/* renderer for the next start: 1 unai, 0 peops */
-extern unsigned cfg_pad1;	/* RETRO_DEVICE_* of port 1 */
+extern unsigned cfg_pad[4];	/* RETRO_DEVICE_* of players 1-4 */
+extern int cfg_padmap;		/* 0: GamePad and controller 1 are player 1; 1: GamePad alone is player 1 */
+extern int cfg_rumble;
 extern int game_loaded;
 
 /* game list (scan) */
@@ -35,8 +37,8 @@ int state_save_slot(int slot);
 int state_load_slot(int slot);
 int state_slot_used(int slot);
 
-/* input: reads the GamePad and Pro Controller (and a test script) once; returns UI_B_* buttons held. One call
- * per 1/60 s tick, in game and in the menus. */
+/* input: reads every controller (and a test script) once; returns UI_B_* buttons held. One call per 1/60 s tick,
+ * in game and in the menus. */
 uint32_t player_poll_ui(void);
 
 /* player_menu.c */

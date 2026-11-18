@@ -13,13 +13,15 @@
  * settings.txt and gamecfg/<game>.txt (written by the settings pages), config.txt, last.txt. A wuhb can bundle
  * fs:/vol/content/player-defaults.txt (read before config.txt).
  * Controls: positions as on a PS1 pad (B Cross, A Circle, Y Square, X Triangle), L/R L1/R1, ZL/ZR L2/R2,
- * + Start, - Select, sticks and stick clicks. GamePad or Pro Controller. HOME: the menu (resume, save / load state
- * slots 1-4, disc, settings for this game / all games, reset, quit). Hold - and + for 1 s: quit (memory cards are
- * flushed). Hold - and press L: save a state (slot 1, saves/<game>.state); hold - and press R: load it.
+ * + Start, - Select, sticks and stick clicks. GamePad, Pro and Classic Controllers (players 1-4, see the input
+ * section). HOME: the menu (resume, save / load state slots 1-4, disc, settings for this game / all games, reset,
+ * quit). Hold - and + for 1 s: quit (memory cards are flushed).
+ * Hold - and press L: save a state (slot 1, saves/<game>.state); hold - and press R: load it.
  * Hold - and press ZR / ZL: next / previous display filter; hold - and press Y: PS1 dithering on/off (shown for 2 s).
  *
  * config.txt (key=value):
- *   opt.<core option>=<value>; gpu=unai|peops; analog=1 (DualShock); filter=bilinear|nearest|dedither|xbr|xbr_hi|raa
+ *   opt.<core option>=<value>; gpu=unai|peops; analog=1 (player 1 DualShock); pad1..pad4=standard|dualshock|analog;
+ *   padmap=shared|separate (controller 1 is player 1 with the GamePad, or player 2); rumble=0|1; filter=bilinear|nearest|dedither|xbr|xbr_hi|raa
  *   flip=0|3 (default 3: delayed flip), defer=<n> (deferred JIT compiles per frame, default 5), split=1 (unai on two
  *   GPU threads), snap=1 (flips taken on the GPU thread), gpucopy=0 (CPU copy at flip), zc=1 (zero-copy present),
  *   zcs=0|1 (with zc=1: copy single-buffered flips, default 1), fsraw=0|1 (default 1: disc reads below Aroma's FS
@@ -29,7 +31,7 @@
  *   exit_frames=<n> (then quit; logs CEMU_RUN_DONE), test_save=<frame> / test_load=<frame> (save / load a state),
  *   test_hold=<n> (stop at frame n, show it with each filter for test_filter_ms, default 4000, logging
  *   "FILTER <k> <name>"; then quit), test_toggle=<n> (at frame n, step the filter and toggle dithering as the
- *   combos do, logs "FILTER 0 toggle")
+ *   combos do, logs "FILTER 0 toggle"), test_rumble=<n> (player 1 strong motor on at frame n, off a second later)
  */
 #include <stdarg.h>
 #include <stdint.h>
@@ -223,11 +225,10 @@ static int cfg_split;	/* split=1: unai over two GPU threads (cores 2 and 0) */
 static int cfg_zc;
 static int cfg_defer = 5, cfg_snap, cfg_flip = 3, cfg_autostart = 0, cfg_exit_frames = 0;
 int cfg_unai = 1;
-unsigned cfg_pad1 = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 0);	/* analog=1 or the Controls page: DualShock */
 int game_loaded;
 static char cfg_test_input[300], cfg_autostart_name[100];	/* test_input=<file>: scripted buttons and screenshots, see read_pads */
 static int cfg_test_save = 0, cfg_test_load = 0;	/* test: save a state at frame N, load it at frame M */
-static int cfg_test_hold = 0, cfg_test_filter_ms = 4000, cfg_test_toggle = 0;
+static int cfg_test_hold = 0, cfg_test_filter_ms = 4000, cfg_test_toggle = 0, cfg_test_rumble = 0;
 static char cfg_overrides[MAX_OPTS][2][64];
 static int n_overrides;
 
@@ -289,7 +290,15 @@ static void read_config_file(const char *path)
 		else if (!strcmp(buf, "zcs"))
 			present_zc_single = atoi(eq);
 		else if (!strcmp(buf, "analog"))
-			cfg_pad1 = atoi(eq) ? RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1) : RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 0);
+			cfg_pad[0] = atoi(eq) ? RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1) : RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 0);
+		else if (!strncmp(buf, "pad", 3) && buf[3] >= '1' && buf[3] <= '4' && !buf[4])
+			cfg_pad[buf[3] - '1'] = !strcmp(eq, "dualshock") ? RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1) :
+						 !strcmp(eq, "analog") ? RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 0) :
+						 RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 0);
+		else if (!strcmp(buf, "padmap"))
+			cfg_padmap = !strcmp(eq, "separate");
+		else if (!strcmp(buf, "rumble"))
+			cfg_rumble = atoi(eq) || !strcmp(eq, "on");
 		else if (!strcmp(buf, "autostart"))
 			cfg_autostart = atoi(eq);
 		else if (!strcmp(buf, "exit_frames"))
@@ -304,6 +313,8 @@ static void read_config_file(const char *path)
 			cfg_test_filter_ms = atoi(eq);
 		else if (!strcmp(buf, "test_toggle"))
 			cfg_test_toggle = atoi(eq);
+		else if (!strcmp(buf, "test_rumble"))
+			cfg_test_rumble = atoi(eq);
 		else if (!strcmp(buf, "test_load"))
 			cfg_test_load = atoi(eq);
 		else if (!strcmp(buf, "autostart_name"))
@@ -339,6 +350,7 @@ static void apply_our_options(void)
 /* ---- libretro callbacks ---- */
 struct retro_disk_control_ext_callback dc;
 int dc_ok;
+static bool set_rumble_state(unsigned port, enum retro_rumble_effect effect, uint16_t strength);
 static char sys_dir[300] = HOME_DIR "/system", save_dir[300] = HOME_DIR "/saves";
 static enum retro_pixel_format pixfmt = RETRO_PIXEL_FORMAT_0RGB1555;
 static int frame_raw;
@@ -400,6 +412,9 @@ static bool environment(unsigned cmd, void *data)
 		return true;
 	}
 	case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO:
+		return true;
+	case RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE:
+		((struct retro_rumble_interface *)data)->set_rumble_state = set_rumble_state;
 		return true;
 	case RETRO_ENVIRONMENT_GET_VARIABLE: {
 		struct retro_variable *v = data;
@@ -485,9 +500,20 @@ static size_t audio_batch(const int16_t *d, size_t frames)
 	return frames;
 }
 
-/* ---- input: GamePad + Pro Controller on channel 0, OR-ed ---- */
-static uint32_t pad_bits;		/* RETRO_DEVICE_ID_JOYPAD_* bits */
-static int16_t pad_axis[2][2];		/* [stick][x,y] */
+/* ---- input: players 1-4 ----
+ * The GamePad is player 1. Wii Remote channels 1-4 with a Pro Controller or a Classic Controller (Pro) are, with
+ * padmap=shared (default), players 1-4 (the first one shares player 1 with the GamePad, so one Pro Controller alone
+ * plays player 1), or with padmap=separate players 2-4 (GamePad alone is player 1). Players 3-4 need the core's
+ * multitap (Controls page / opt.pcsx_rearmed_multitap=port 1): player N is the core's port N-1 either way. */
+#define PLAYERS 4
+static uint32_t pad_bits_p[PLAYERS];		/* RETRO_DEVICE_ID_JOYPAD_* bits */
+static int16_t pad_axis_p[PLAYERS][2][2];	/* [player][stick][x,y] */
+int cfg_padmap;				/* 0 shared, 1 separate */
+int cfg_rumble = 1;
+unsigned cfg_pad[PLAYERS] = {
+	RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 0), RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 0),
+	RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 0), RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 0),
+};
 
 struct map { uint32_t from; int to; };
 static const struct map vpad_map[] = {
@@ -500,16 +526,26 @@ static const struct map vpad_map[] = {
 	{ VPAD_BUTTON_STICK_L, RETRO_DEVICE_ID_JOYPAD_L3 }, { VPAD_BUTTON_STICK_R, RETRO_DEVICE_ID_JOYPAD_R3 },
 	{ VPAD_BUTTON_PLUS, RETRO_DEVICE_ID_JOYPAD_START }, { VPAD_BUTTON_MINUS, RETRO_DEVICE_ID_JOYPAD_SELECT },
 	{ 0, 0 } };
-static const struct map pro_map[] = {
-	{ WPAD_PRO_BUTTON_B, RETRO_DEVICE_ID_JOYPAD_B }, { WPAD_PRO_BUTTON_A, RETRO_DEVICE_ID_JOYPAD_A },
-	{ WPAD_PRO_BUTTON_Y, RETRO_DEVICE_ID_JOYPAD_Y }, { WPAD_PRO_BUTTON_X, RETRO_DEVICE_ID_JOYPAD_X },
-	{ WPAD_PRO_BUTTON_UP, RETRO_DEVICE_ID_JOYPAD_UP }, { WPAD_PRO_BUTTON_DOWN, RETRO_DEVICE_ID_JOYPAD_DOWN },
-	{ WPAD_PRO_BUTTON_LEFT, RETRO_DEVICE_ID_JOYPAD_LEFT }, { WPAD_PRO_BUTTON_RIGHT, RETRO_DEVICE_ID_JOYPAD_RIGHT },
-	{ WPAD_PRO_BUTTON_L, RETRO_DEVICE_ID_JOYPAD_L }, { WPAD_PRO_BUTTON_R, RETRO_DEVICE_ID_JOYPAD_R },
-	{ WPAD_PRO_BUTTON_ZL, RETRO_DEVICE_ID_JOYPAD_L2 }, { WPAD_PRO_BUTTON_ZR, RETRO_DEVICE_ID_JOYPAD_R2 },
-	{ WPAD_PRO_BUTTON_STICK_L, RETRO_DEVICE_ID_JOYPAD_L3 }, { WPAD_PRO_BUTTON_STICK_R, RETRO_DEVICE_ID_JOYPAD_R3 },
-	{ WPAD_PRO_BUTTON_PLUS, RETRO_DEVICE_ID_JOYPAD_START }, { WPAD_PRO_BUTTON_MINUS, RETRO_DEVICE_ID_JOYPAD_SELECT },
-	{ 0, 0 } };
+/* Pro Controller and Classic Controller buttons as GamePad bits (same layout), then vpad_map */
+static const struct { uint32_t pro, vpad; } pro_vpad[] = {
+	{ WPAD_PRO_BUTTON_A, VPAD_BUTTON_A }, { WPAD_PRO_BUTTON_B, VPAD_BUTTON_B }, { WPAD_PRO_BUTTON_X, VPAD_BUTTON_X },
+	{ WPAD_PRO_BUTTON_Y, VPAD_BUTTON_Y }, { WPAD_PRO_BUTTON_UP, VPAD_BUTTON_UP }, { WPAD_PRO_BUTTON_DOWN, VPAD_BUTTON_DOWN },
+	{ WPAD_PRO_BUTTON_LEFT, VPAD_BUTTON_LEFT }, { WPAD_PRO_BUTTON_RIGHT, VPAD_BUTTON_RIGHT },
+	{ WPAD_PRO_BUTTON_L, VPAD_BUTTON_L }, { WPAD_PRO_BUTTON_R, VPAD_BUTTON_R }, { WPAD_PRO_TRIGGER_ZL, VPAD_BUTTON_ZL },
+	{ WPAD_PRO_TRIGGER_ZR, VPAD_BUTTON_ZR }, { WPAD_PRO_BUTTON_PLUS, VPAD_BUTTON_PLUS },
+	{ WPAD_PRO_BUTTON_MINUS, VPAD_BUTTON_MINUS }, { WPAD_PRO_BUTTON_HOME, VPAD_BUTTON_HOME },
+	{ WPAD_PRO_BUTTON_STICK_L, VPAD_BUTTON_STICK_L }, { WPAD_PRO_BUTTON_STICK_R, VPAD_BUTTON_STICK_R },
+};
+static const struct { uint32_t cl, vpad; } classic_vpad[] = {
+	{ WPAD_CLASSIC_BUTTON_A, VPAD_BUTTON_A }, { WPAD_CLASSIC_BUTTON_B, VPAD_BUTTON_B },
+	{ WPAD_CLASSIC_BUTTON_X, VPAD_BUTTON_X }, { WPAD_CLASSIC_BUTTON_Y, VPAD_BUTTON_Y },
+	{ WPAD_CLASSIC_BUTTON_UP, VPAD_BUTTON_UP }, { WPAD_CLASSIC_BUTTON_DOWN, VPAD_BUTTON_DOWN },
+	{ WPAD_CLASSIC_BUTTON_LEFT, VPAD_BUTTON_LEFT }, { WPAD_CLASSIC_BUTTON_RIGHT, VPAD_BUTTON_RIGHT },
+	{ WPAD_CLASSIC_BUTTON_L, VPAD_BUTTON_L }, { WPAD_CLASSIC_BUTTON_R, VPAD_BUTTON_R },
+	{ WPAD_CLASSIC_BUTTON_ZL, VPAD_BUTTON_ZL }, { WPAD_CLASSIC_BUTTON_ZR, VPAD_BUTTON_ZR },
+	{ WPAD_CLASSIC_BUTTON_PLUS, VPAD_BUTTON_PLUS }, { WPAD_CLASSIC_BUTTON_MINUS, VPAD_BUTTON_MINUS },
+	{ WPAD_CLASSIC_BUTTON_HOME, VPAD_BUTTON_HOME },
+};
 
 static int16_t axis(float v)
 {
@@ -518,13 +554,14 @@ static int16_t axis(float v)
 }
 
 static int quit_hold;	/* frames - and + have been held together */
-static uint32_t vpad_hold_raw;
+static uint32_t vpad_hold_raw;	/* every controller's buttons as GamePad bits: combos and menus */
 
 /* test_input=<file>: a button script for Cemu tests, one tick per read_pads (in game and in the menus):
- *   <tick> <ticks held> <button>[+<button>...]   (a b x y up down left right l r zl zr plus minus home)
+ *   <tick> <ticks held> <button>[+<button>...]   (a b x y up down left right l r zl zr plus minus home; GamePad,
+ *                                                 or p2.<button> .. p4.<button> for players 2-4)
  *   <tick> shot <name>                           (logs "SHOT <name>": the test driver takes a screenshot) */
 #define SCRIPT_MAX 256
-static struct { uint32_t tick, len, bits; char shot[40]; } script[SCRIPT_MAX];
+static struct { uint32_t tick, len, bits, player; char shot[40]; } script[SCRIPT_MAX];
 static int n_script;
 static uint32_t input_tick;
 static const struct { const char *name; uint32_t bit; } script_buttons[] = {
@@ -559,6 +596,10 @@ static void load_test_input(const char *path)
 		script[n_script].len = len;
 		for (tok = strtok_r(what, "+", &save); tok; tok = strtok_r(NULL, "+", &save)) {
 			unsigned i;
+			if (tok[0] == 'p' && tok[1] >= '1' && tok[1] <= '4' && tok[2] == '.') {
+				script[n_script].player = tok[1] - '1';
+				tok += 3;
+			}
 			for (i = 0; i < sizeof(script_buttons) / sizeof(script_buttons[0]); i++)
 				if (!strcmp(tok, script_buttons[i].name))
 					script[n_script].bits |= script_buttons[i].bit;
@@ -569,77 +610,121 @@ static void load_test_input(const char *path)
 	plog("test_input: %d lines from %s", n_script, path);
 }
 
-static uint32_t script_bits(uint32_t t)
+/* the scripted GamePad-style bits for player p at tick t (p 0 is the GamePad); logs the shot points once */
+static uint32_t script_bits(uint32_t t, unsigned p)
 {
 	uint32_t b = 0;
 	int i;
 	for (i = 0; i < n_script; i++) {
 		if (script[i].shot[0]) {
-			if (script[i].tick == t) {
+			if (p == 0 && script[i].tick == t) {
 				plog("SHOT %s", script[i].shot);
 				OSSleepTicks(OSMillisecondsToTicks(2500));	/* hold still while the driver grabs the screen */
 			}
-		} else if (t >= script[i].tick && t < script[i].tick + script[i].len)
+		} else if (script[i].player == p && t >= script[i].tick && t < script[i].tick + script[i].len)
 			b |= script[i].bits;
 	}
 	return b;
 }
 
-/* every Pro Controller button as its GamePad bit, for the combos and the menus */
-static const struct { uint32_t pro, vpad; } pro_vpad[] = {
-	{ WPAD_PRO_BUTTON_A, VPAD_BUTTON_A }, { WPAD_PRO_BUTTON_B, VPAD_BUTTON_B }, { WPAD_PRO_BUTTON_X, VPAD_BUTTON_X },
-	{ WPAD_PRO_BUTTON_Y, VPAD_BUTTON_Y }, { WPAD_PRO_BUTTON_UP, VPAD_BUTTON_UP }, { WPAD_PRO_BUTTON_DOWN, VPAD_BUTTON_DOWN },
-	{ WPAD_PRO_BUTTON_LEFT, VPAD_BUTTON_LEFT }, { WPAD_PRO_BUTTON_RIGHT, VPAD_BUTTON_RIGHT },
-	{ WPAD_PRO_BUTTON_L, VPAD_BUTTON_L }, { WPAD_PRO_BUTTON_R, VPAD_BUTTON_R }, { WPAD_PRO_TRIGGER_ZL, VPAD_BUTTON_ZL },
-	{ WPAD_PRO_TRIGGER_ZR, VPAD_BUTTON_ZR }, { WPAD_PRO_BUTTON_PLUS, VPAD_BUTTON_PLUS },
-	{ WPAD_PRO_BUTTON_MINUS, VPAD_BUTTON_MINUS }, { WPAD_PRO_BUTTON_HOME, VPAD_BUTTON_HOME },
-};
+/* GamePad-style bits and sticks into a player's state */
+static void add_player(unsigned p, uint32_t bits, float lx, float ly, float rx, float ry)
+{
+	const struct map *m;
+	if (p >= PLAYERS)
+		return;
+	for (m = vpad_map; m->from; m++)
+		if (bits & m->from)
+			pad_bits_p[p] |= 1u << m->to;
+	if (!pad_axis_p[p][0][0] && !pad_axis_p[p][0][1]) {
+		pad_axis_p[p][0][0] = axis(lx);
+		pad_axis_p[p][0][1] = axis(-ly);
+	}
+	if (!pad_axis_p[p][1][0] && !pad_axis_p[p][1][1]) {
+		pad_axis_p[p][1][0] = axis(rx);
+		pad_axis_p[p][1][1] = axis(-ry);
+	}
+}
+
+/* the player a Wii Remote channel plays */
+static unsigned channel_player(unsigned ch)
+{
+	return cfg_padmap ? ch + 1 : ch;
+}
+
+static int chan_type[4] = { -1, -1, -1, -1 };	/* last seen extension, for the log */
 
 static void read_pads(void)
 {
-	VPADStatus vs;
+	/* the last sample of each controller stands until a new one comes or it disconnects: a read can find no new
+	 * sample (the menus poll faster than the controllers send), and taking that as "nothing held" would turn a
+	 * held button into repeated presses (a held HOME would open and close the menu) */
+	static VPADStatus vs;
+	static int vs_ok;
+	static KPADStatus last_ks[4];
+	static int ks_ok[4];
+	VPADStatus fresh;
 	VPADReadError ve;
-	KPADStatus ks;
-	KPADError ke = KPAD_ERROR_OK;
-	const struct map *m;
-	pad_bits = 0;
-	memset(pad_axis, 0, sizeof(pad_axis));
+	unsigned ch, p;
+	memset(pad_bits_p, 0, sizeof(pad_bits_p));
+	memset(pad_axis_p, 0, sizeof(pad_axis_p));
 	vpad_hold_raw = 0;
-	if (VPADRead(VPAD_CHAN_0, &vs, 1, &ve) == 1 && ve == VPAD_READ_SUCCESS) {
+	if (VPADRead(VPAD_CHAN_0, &fresh, 1, &ve) == 1 && ve == VPAD_READ_SUCCESS) {
+		vs = fresh;
+		vs_ok = 1;
+	} else if (ve != VPAD_READ_NO_SAMPLES)
+		vs_ok = 0;	/* GamePad gone */
+	if (vs_ok) {
 		vpad_hold_raw = vs.hold;
-		for (m = vpad_map; m->from; m++)
-			if (vs.hold & m->from)
-				pad_bits |= 1u << m->to;
-		pad_axis[0][0] = axis(vs.leftStick.x);
-		pad_axis[0][1] = axis(-vs.leftStick.y);
-		pad_axis[1][0] = axis(vs.rightStick.x);
-		pad_axis[1][1] = axis(-vs.rightStick.y);
+		add_player(0, vs.hold, vs.leftStick.x, vs.leftStick.y, vs.rightStick.x, vs.rightStick.y);
 	}
-	if (KPADReadEx(WPAD_CHAN_0, &ks, 1, &ke) == 1 && ke == KPAD_ERROR_OK && ks.extensionType == WPAD_EXT_PRO_CONTROLLER) {
-		for (m = pro_map; m->from; m++)
-			if (ks.pro.hold & m->from)
-				pad_bits |= 1u << m->to;
-		{	/* the combos and the menus look at GamePad bits */
-			unsigned i;
-			for (i = 0; i < sizeof(pro_vpad) / sizeof(pro_vpad[0]); i++)
-				if (ks.pro.hold & pro_vpad[i].pro)
-					vpad_hold_raw |= pro_vpad[i].vpad;
+	for (ch = 0; ch < 4; ch++) {
+		KPADStatus k1, ks;
+		KPADError ke = KPAD_ERROR_OK;
+		uint32_t bits = 0;
+		unsigned i;
+		int type = -1, ext = -1;
+		if (KPADReadEx((WPADChan)ch, &k1, 1, &ke) == 1 && ke == KPAD_ERROR_OK) {
+			last_ks[ch] = k1;
+			ks_ok[ch] = 1;
+		} else if (ke != KPAD_ERROR_NO_SAMPLES)
+			ks_ok[ch] = 0;	/* disconnected */
+		if (ks_ok[ch]) {
+			ks = last_ks[ch];
+			ext = ks.extensionType;
+			if (ks.extensionType == WPAD_EXT_PRO_CONTROLLER) {
+				type = 1;
+				for (i = 0; i < sizeof(pro_vpad) / sizeof(pro_vpad[0]); i++)
+					if (ks.pro.hold & pro_vpad[i].pro)
+						bits |= pro_vpad[i].vpad;
+				add_player(channel_player(ch), bits, ks.pro.leftStick.x, ks.pro.leftStick.y, ks.pro.rightStick.x,
+					   ks.pro.rightStick.y);
+			} else if (ext == WPAD_EXT_CLASSIC || ext == WPAD_EXT_MPLUS_CLASSIC) {
+				type = 2;
+				for (i = 0; i < sizeof(classic_vpad) / sizeof(classic_vpad[0]); i++)
+					if (ks.classic.hold & classic_vpad[i].cl)
+						bits |= classic_vpad[i].vpad;
+				add_player(channel_player(ch), bits, ks.classic.leftStick.x, ks.classic.leftStick.y,
+					   ks.classic.rightStick.x, ks.classic.rightStick.y);
+			} else
+				type = 0;
 		}
-		if (!pad_axis[0][0] && !pad_axis[0][1]) {
-			pad_axis[0][0] = axis(ks.pro.leftStick.x);
-			pad_axis[0][1] = axis(-ks.pro.leftStick.y);
-		}
-		if (!pad_axis[1][0] && !pad_axis[1][1]) {
-			pad_axis[1][0] = axis(ks.pro.rightStick.x);
-			pad_axis[1][1] = axis(-ks.pro.rightStick.y);
+		vpad_hold_raw |= bits;
+		if (type != chan_type[ch]) {
+			if (type >= 0 || chan_type[ch] >= 0)
+				plog("controllers: channel %u %s (ext 0x%x, player %u)", ch + 1,
+				     type == 1 ? "Pro Controller" : type == 2 ? "Classic Controller" : type == 0 ? "Wii Remote (not used)"
+										   : "gone", ext & 0xff, channel_player(ch) + 1);
+			chan_type[ch] = type;
 		}
 	}
 	if (n_script) {
-		uint32_t s = script_bits(input_tick);
-		vpad_hold_raw |= s;
-		for (m = vpad_map; m->from; m++)
-			if (s & m->from)
-				pad_bits |= 1u << m->to;
+		for (p = 0; p < PLAYERS; p++) {
+			uint32_t s = script_bits(input_tick, p);
+			if (p == 0)
+				vpad_hold_raw |= s;
+			add_player(p, s, 0, 0, 0, 0);
+		}
 	}
 	input_tick++;
 	if ((vpad_hold_raw & (VPAD_BUTTON_MINUS | VPAD_BUTTON_PLUS)) == (VPAD_BUTTON_MINUS | VPAD_BUTTON_PLUS))
@@ -648,7 +733,7 @@ static void read_pads(void)
 		quit_hold = 0;
 }
 
-/* the menus' buttons: GamePad + Pro Controller (+ script), the left stick as the d-pad */
+/* the menus' buttons: every controller (+ script), the left sticks as the d-pad */
 uint32_t player_poll_ui(void)
 {
 	static const struct { uint32_t vpad, ui; } m[] = {
@@ -659,19 +744,21 @@ uint32_t player_poll_ui(void)
 		{ VPAD_BUTTON_HOME, UI_B_HOME },
 	};
 	uint32_t b = 0;
-	unsigned i;
+	unsigned i, p;
 	read_pads();
 	for (i = 0; i < sizeof(m) / sizeof(m[0]); i++)
 		if (vpad_hold_raw & m[i].vpad)
 			b |= m[i].ui;
-	if (pad_axis[0][1] < -16000)
-		b |= UI_B_UP;
-	if (pad_axis[0][1] > 16000)
-		b |= UI_B_DOWN;
-	if (pad_axis[0][0] < -16000)
-		b |= UI_B_LEFT;
-	if (pad_axis[0][0] > 16000)
-		b |= UI_B_RIGHT;
+	for (p = 0; p < PLAYERS; p++) {
+		if (pad_axis_p[p][0][1] < -16000)
+			b |= UI_B_UP;
+		if (pad_axis_p[p][0][1] > 16000)
+			b |= UI_B_DOWN;
+		if (pad_axis_p[p][0][0] < -16000)
+			b |= UI_B_LEFT;
+		if (pad_axis_p[p][0][0] > 16000)
+			b |= UI_B_RIGHT;
+	}
 	return b;
 }
 
@@ -679,16 +766,66 @@ static void input_poll(void) {}
 
 static int16_t input_state(unsigned port, unsigned device, unsigned index, unsigned id)
 {
-	if (port != 0)
+	if (port >= PLAYERS)
 		return 0;
 	if (device == RETRO_DEVICE_JOYPAD) {
 		if (id == RETRO_DEVICE_ID_JOYPAD_MASK)
-			return (int16_t)pad_bits;
-		return (pad_bits >> id) & 1;
+			return (int16_t)pad_bits_p[port];
+		return (pad_bits_p[port] >> id) & 1;
 	}
 	if (device == RETRO_DEVICE_ANALOG && index < 2 && id < 2)
-		return pad_axis[index][id];
+		return pad_axis_p[port][index][id];
 	return 0;
+}
+
+/* ---- rumble: the core's DualShock motors (SET_RUMBLE_STATE) on the player's controllers ----
+ * GamePad (player 1): VPADControlMotor plays a 120 Hz bit pattern of up to 1 s, so a running motor is renewed
+ * every half second. Pro Controller: WPADControlMotor on/off. Classic Controllers have no motor. */
+static uint16_t rumble_strength[PLAYERS][2];	/* [player][strong, weak] from the core */
+static int rumble_on[PLAYERS], rumble_left[PLAYERS];
+static unsigned rumble_changes;
+
+static bool set_rumble_state(unsigned port, enum retro_rumble_effect effect, uint16_t strength)
+{
+	if (port >= PLAYERS || effect > RETRO_RUMBLE_WEAK)
+		return false;
+	rumble_strength[port][effect] = strength;
+	return true;
+}
+
+static void motors(unsigned p, int on)
+{
+	static const uint8_t pattern[15] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+					     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+	unsigned ch;
+	if (p == 0) {
+		if (on)
+			VPADControlMotor(VPAD_CHAN_0, pattern, 120);
+		else
+			VPADStopMotor(VPAD_CHAN_0);
+	}
+	for (ch = 0; ch < 4; ch++)
+		if (channel_player(ch) == p && chan_type[ch] == 1)
+			WPADControlMotor((WPADChan)ch, on);
+}
+
+/* each frame, and with stop=1 when the game pauses or ends */
+static void rumble_update(int stop)
+{
+	unsigned p;
+	for (p = 0; p < PLAYERS; p++) {
+		int on = !stop && cfg_rumble && (rumble_strength[p][0] > 0x2000 || rumble_strength[p][1] > 0x2000);
+		if (on != rumble_on[p]) {
+			motors(p, on);
+			rumble_on[p] = on;
+			rumble_left[p] = 30;
+			if (++rumble_changes <= 20 || stop)
+				plog("rumble: player %u %s", p + 1, on ? "on" : "off");
+		} else if (on && --rumble_left[p] <= 0) {
+			motors(p, 1);	/* renew the GamePad's 1 s pattern */
+			rumble_left[p] = 30;
+		}
+	}
 }
 
 /* ---- game list ---- */
@@ -843,6 +980,8 @@ int main(int argc, char **argv)
 	atexit(exit_handler);
 	WPADInit();
 	KPADInit();
+	WPADEnableURCC(TRUE);		/* Pro Controllers */
+	WPADEnableWiiRemote(TRUE);	/* Wii Remotes, for their Classic Controllers */
 	mkdir(HOME_DIR, 0777);
 	mkdir(HOME_DIR "/games", 0777);
 	mkdir(sys_dir, 0777);
@@ -852,7 +991,7 @@ int main(int argc, char **argv)
 	if (cfg_test_input[0])
 		load_test_input(cfg_test_input);
 	plog("pcsx_player start: build=%s gpu=%s flip=%d pad1=%x snap=%d defer=%d zc=%d filter=%s zcs=%d fsraw=%d preload=%d", BENCH_BUILD,
-	     cfg_unai ? "unai" : "peops", cfg_flip, cfg_pad1, cfg_snap, cfg_defer, cfg_zc, present_filter_name(present_filter), present_zc_single, wiiu_fsraw_on,
+	     cfg_unai ? "unai" : "peops", cfg_flip, cfg_pad[0], cfg_snap, cfg_defer, cfg_zc, present_filter_name(present_filter), present_zc_single, wiiu_fsraw_on,
 	     &pcsxr_wiiu_cd_preload ? pcsxr_wiiu_cd_preload : -1);
 
 	scan(HOME_DIR "/games", 0);
@@ -903,8 +1042,13 @@ int main(int argc, char **argv)
 	if (!ok)
 		goto unload;
 	game_loaded = 1;
-	retro_set_controller_port_device(0, cfg_pad1);
-	plog("controller: port 1 device 0x%x", cfg_pad1);
+	{
+		unsigned p;
+		for (p = 0; p < PLAYERS; p++)
+			retro_set_controller_port_device(p, cfg_pad[p]);
+		plog("controllers: players 1-4 0x%x 0x%x 0x%x 0x%x, %s, rumble %s", cfg_pad[0], cfg_pad[1], cfg_pad[2], cfg_pad[3],
+		     cfg_padmap ? "GamePad alone is player 1" : "GamePad and controller 1 are player 1", cfg_rumble ? "on" : "off");
+	}
 	discs_setup(g);
 	if (cfg_split && gpulib_split)
 		plog("split rendering: %s", gpulib_split(1) ? "on" : "not possible");
@@ -936,6 +1080,7 @@ int main(int argc, char **argv)
 			uint32_t now = vpad_hold_raw, pressed = now & ~prev_hold;
 			prev_hold = now;
 			if (pressed & VPAD_BUTTON_HOME) {
+				rumble_update(1);
 				if (menu_ingame())
 					break;
 				read_pads();
@@ -961,6 +1106,10 @@ int main(int argc, char **argv)
 				dither_toggle();
 				plog("FILTER 0 toggle");
 			}
+			if (cfg_test_rumble && (frames == cfg_test_rumble || frames == cfg_test_rumble + 60)) {
+				set_rumble_state(0, RETRO_RUMBLE_STRONG, frames == cfg_test_rumble ? 0xffff : 0);
+				plog("test_rumble: %s", frames == cfg_test_rumble ? "strong on" : "off");
+			}
 			if (cfg_test_save && frames == cfg_test_save)
 				state_save_slot(1);
 			if (cfg_test_load && frames == cfg_test_load)
@@ -982,6 +1131,7 @@ int main(int argc, char **argv)
 			lightrec_frame_compiles = 0;
 		retro_run();
 		frames++;
+		rumble_update(0);
 		win_frames++;
 		if (!audio_ready && av.timing.fps > 0) {
 			/* no AX: pace by the clock */
@@ -1004,6 +1154,7 @@ int main(int argc, char **argv)
 			break;
 		}
 	}
+	rumble_update(1);
 	pl_vout_raw_cb = NULL;
 	if (&gpulib_snap_mode)
 		gpulib_snap_mode = 0;
