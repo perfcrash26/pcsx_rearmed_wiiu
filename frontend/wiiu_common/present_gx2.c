@@ -59,6 +59,8 @@ static WHBGfxShaderGroup fgroups[FILTER_GROUPS];
 static int fgroups_ok;
 static GX2Sampler point_sampler;
 static void osd_init(void);
+static void ui_init(void);
+static void present_wake(void);
 static GX2RBuffer pos_buf, uv_buf;
 static GX2Texture tex;
 static GX2Sampler sampler;
@@ -127,6 +129,7 @@ int present_init(void)
 	GX2InitSampler(&point_sampler, GX2_TEX_CLAMP_MODE_CLAMP, GX2_TEX_XY_FILTER_MODE_POINT);
 
 	osd_init();
+	ui_init();
 	ts = MEMAllocFromDefaultHeapEx(4 * sizeof(uint64_t), 64);
 	memset(ts, 0, 4 * sizeof(uint64_t));
 	DCFlushRange(ts, 4 * sizeof(uint64_t));
@@ -164,6 +167,7 @@ void present_filter_set(int f)
 {
 	present_filter = f >= 0 && f < PRESENT_FILTERS ? f : 0;
 	redraw_req = 1;
+	present_wake();
 }
 
 int present_filter_parse(const char *name)
@@ -290,6 +294,83 @@ void present_osd(const char *text)
 	osd_req++;
 	OSUnlockMutex(&osd_lock);
 	redraw_req = 1;
+	present_wake();
+}
+
+/* ---- menu overlay (present_ui_show): a PRESENT_UI_W x PRESENT_UI_H RGBA picture over the whole screen, alpha
+ * blended over the game. The caller's buffer is copied into a staging buffer at once; the GX2 thread moves it into
+ * the texture before its next draw. ---- */
+static GX2Texture ui_tex;
+static GX2RBuffer ui_pos_buf, ui_uv_buf;
+static uint32_t *ui_stage;
+static OSMutex ui_lock;
+static volatile unsigned ui_req, ui_done;
+static volatile int ui_on;
+static int ui_ok;
+
+static void ui_init(void)
+{
+	static const float pos[] = { -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f };
+	static const float uv[] = { 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f };
+	OSInitMutex(&ui_lock);
+	memset(&ui_tex, 0, sizeof(ui_tex));
+	ui_tex.surface.width = PRESENT_UI_W;
+	ui_tex.surface.height = PRESENT_UI_H;
+	ui_tex.surface.depth = 1;
+	ui_tex.surface.mipLevels = 1;
+	ui_tex.surface.dim = GX2_SURFACE_DIM_TEXTURE_2D;
+	ui_tex.surface.format = GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8;
+	ui_tex.surface.tileMode = GX2_TILE_MODE_LINEAR_ALIGNED;
+	ui_tex.surface.use = GX2_SURFACE_USE_TEXTURE;
+	ui_tex.viewNumSlices = 1;
+	ui_tex.viewNumMips = 1;
+	ui_tex.compMap = 0x00010203;
+	GX2CalcSurfaceSizeAndAlignment(&ui_tex.surface);
+	GX2InitTextureRegs(&ui_tex);
+	ui_tex.surface.image = MEMAllocFromDefaultHeapEx(ui_tex.surface.imageSize, ui_tex.surface.alignment);
+	ui_stage = MEMAllocFromDefaultHeapEx(PRESENT_UI_W * PRESENT_UI_H * 4, 64);
+	if (!ui_tex.surface.image || !ui_stage)
+		return;
+	ui_pos_buf.flags = ui_uv_buf.flags = GX2R_RESOURCE_BIND_VERTEX_BUFFER | GX2R_RESOURCE_USAGE_CPU_READ |
+					     GX2R_RESOURCE_USAGE_CPU_WRITE | GX2R_RESOURCE_USAGE_GPU_READ;
+	ui_pos_buf.elemSize = ui_uv_buf.elemSize = 8;
+	ui_pos_buf.elemCount = ui_uv_buf.elemCount = 4;
+	if (!GX2RCreateBuffer(&ui_pos_buf) || !GX2RCreateBuffer(&ui_uv_buf))
+		return;
+	memcpy(GX2RLockBufferEx(&ui_pos_buf, 0), pos, sizeof(pos));
+	GX2RUnlockBufferEx(&ui_pos_buf, 0);
+	memcpy(GX2RLockBufferEx(&ui_uv_buf, 0), uv, sizeof(uv));
+	GX2RUnlockBufferEx(&ui_uv_buf, 0);
+	ui_ok = 1;
+}
+
+/* GX2 thread: take a new overlay picture */
+static void ui_serve(void)
+{
+	unsigned y, pitch = ui_tex.surface.pitch;
+	if (!ui_ok || ui_done == ui_req)
+		return;
+	OSLockMutex(&ui_lock);
+	ui_done = ui_req;
+	for (y = 0; y < PRESENT_UI_H; y++)
+		memcpy((uint32_t *)ui_tex.surface.image + y * pitch, ui_stage + y * PRESENT_UI_W, PRESENT_UI_W * 4);
+	OSUnlockMutex(&ui_lock);
+	GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, ui_tex.surface.image, ui_tex.surface.imageSize);
+}
+
+void present_ui_show(const uint32_t *rgba)
+{
+	if (!ui_ok)
+		return;
+	if (rgba) {
+		OSLockMutex(&ui_lock);
+		memcpy(ui_stage, rgba, PRESENT_UI_W * PRESENT_UI_H * 4);
+		ui_req++;
+		OSUnlockMutex(&ui_lock);
+	}
+	ui_on = rgba != NULL;
+	redraw_req = 1;
+	present_wake();
 }
 
 static GX2RBuffer status_uv_buf;
@@ -300,16 +381,26 @@ static void draw_tex_uv(GX2Texture *t, GX2RBuffer *uvb)
 	draw_quad(t, &pos_buf, uvb, &group, &sampler);
 }
 
-/* the game picture through the selected filter, and the on-screen text while it's up */
+/* the game picture (t, or none yet) through the selected filter, the on-screen text while it's up, and the menu
+ * overlay blended on top */
 static void draw_tex(GX2Texture *t)
 {
 	int f = present_filter;
 	WHBGfxShaderGroup *g = filters[f].gsh && fgroups_ok ? &fgroups[filters[f].gsh] : &group;
 	WHBGfxClearColor(0, 0, 0, 1);
-	GX2SetDepthOnlyControl(FALSE, FALSE, GX2_COMPARE_FUNC_ALWAYS);	/* the text quad lies at the picture's depth */
-	draw_quad(t, &pos_buf, &uv_buf, g, filters[f].point ? &point_sampler : &sampler);
+	GX2SetDepthOnlyControl(FALSE, FALSE, GX2_COMPARE_FUNC_ALWAYS);	/* the overlays lie at the picture's depth */
+	if (t)
+		draw_quad(t, &pos_buf, &uv_buf, g, filters[f].point ? &point_sampler : &sampler);
 	if (osd_ok && osd_until && OSGetSystemTime() < osd_until)
 		draw_quad(&osd_tex, &osd_pos_buf, &osd_uv_buf, &group, &point_sampler);
+	if (ui_ok && ui_on) {
+		GX2SetColorControl(GX2_LOGIC_OP_COPY, 1, FALSE, TRUE);
+		GX2SetBlendControl(GX2_RENDER_TARGET_0, GX2_BLEND_MODE_SRC_ALPHA, GX2_BLEND_MODE_INV_SRC_ALPHA,
+				   GX2_BLEND_COMBINE_MODE_ADD, FALSE, GX2_BLEND_MODE_SRC_ALPHA, GX2_BLEND_MODE_INV_SRC_ALPHA,
+				   GX2_BLEND_COMBINE_MODE_ADD);
+		draw_quad(&ui_tex, &ui_pos_buf, &ui_uv_buf, &group, &sampler);
+		GX2SetColorControl(GX2_LOGIC_OP_COPY, 0, FALSE, TRUE);
+	}
 }
 
 static void draw_quad(GX2Texture *t, GX2RBuffer *posb, GX2RBuffer *uvb, WHBGfxShaderGroup *g, GX2Sampler *s)
@@ -410,6 +501,12 @@ static struct slot slots[SLOTS];
 static int slot_ready = -1, slot_cur = -1, slot_prev = -1, slot_busy[SLOTS];
 static OSMutex slot_lock;
 static OSEvent ev_frame, ev_up, ev_may_exit;
+static int ev_ready;
+static void present_wake(void)
+{
+	if (ev_ready)
+		OSSignalEvent(&ev_frame);
+}
 static OSThread gx2_thread;
 static volatile int thr_stop, thr_ok, thr_done, thr_core = -1;
 static volatile uint32_t thr_submitted, thr_drawn, thr_dropped;
@@ -843,6 +940,7 @@ static int gx2_thread_main(int argc, void *argv)
 			osd_until = 0;	/* this redraw takes the text off, also with no new frames (paused, in a menu) */
 		redraw_req = 0;
 		osd_serve();
+		ui_serve();
 		if (status_dirty)
 			status_upload();
 		t0 = OSGetSystemTime();
@@ -902,18 +1000,13 @@ static int gx2_thread_main(int argc, void *argv)
 			present_zcheck_changed += zsum(ztex.surface.image, uv_x, uv_y, uv_w, uv_h) != z_sum;
 		}
 		WHBGfxBeginRenderTV();
-		if (d >= 0)
-			draw_tex(d == SLOT_Z ? &ztex : &slots[d].t);
-		else
-			WHBGfxClearColor(0, 0, 0, 1);
+		draw_tex(d < 0 ? NULL : d == SLOT_Z ? &ztex : &slots[d].t);
 		WHBGfxFinishRenderTV();
 		WHBGfxBeginRenderDRC();
 		if (status_on)
 			draw_tex_uv(&status_tex, &status_uv_buf);
-		else if (d >= 0)
-			draw_tex(d == SLOT_Z ? &ztex : &slots[d].t);
 		else
-			WHBGfxClearColor(0, 0, 0, 1);
+			draw_tex(d < 0 ? NULL : d == SLOT_Z ? &ztex : &slots[d].t);
 		WHBGfxFinishRenderDRC();
 		GX2SampleBottomGPUCycle(&cur[1]);
 		WHBGfxFinishRender();
@@ -939,6 +1032,7 @@ int present_thread_start(int core)
 	static uint8_t stack[256 * 1024] __attribute__((aligned(16)));
 	OSInitMutex(&slot_lock);
 	OSInitEvent(&ev_frame, FALSE, OS_EVENT_MODE_AUTO);
+	ev_ready = 1;
 	OSInitEvent(&ev_up, FALSE, OS_EVENT_MODE_MANUAL);
 	OSInitEvent(&ev_may_exit, FALSE, OS_EVENT_MODE_MANUAL);
 	OSInitEvent(&ev_copied, FALSE, OS_EVENT_MODE_AUTO);

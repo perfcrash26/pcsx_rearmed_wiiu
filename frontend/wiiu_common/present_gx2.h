@@ -13,6 +13,11 @@ int present_filter_parse(const char *name);	/* by name; unknown -> 0 */
 const char *present_filter_name(int f);
 /* one line of text (upper case, digits, : - _) over the picture for 2 s */
 void present_osd(const char *text);
+/* menu overlay: PRESENT_UI_W x PRESENT_UI_H RGBA8 (0xRRGGBBAA, alpha blended over the game, whole screen on TV and
+ * GamePad); the buffer is copied at once. NULL hides it. */
+#define PRESENT_UI_W 854
+#define PRESENT_UI_H 480
+void present_ui_show(const uint32_t *rgba);
 void present_frame(const void *data, unsigned w, unsigned h, size_t pitch, int rgb565);
 int present_stats(char *out, int size, uint64_t window_us);
 void present_shutdown(void);
