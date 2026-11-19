@@ -23,7 +23,9 @@
  *   opt.<core option>=<value>; gpu=unai|peops; analog=1 (player 1 DualShock); pad1..pad4=standard|dualshock|analog;
  *   padmap=shared|separate (controller 1 is player 1 with the GamePad, or player 2); rumble=0|1; filter=bilinear|nearest|dedither|xbr|xbr_hi|raa
  *   flip=0|3 (default 3: delayed flip), defer=<n> (deferred JIT compiles per frame, default 5), split=1 (unai on two
- *   GPU threads), snap=1 (flips taken on the GPU thread), gpucopy=0 (CPU copy at flip), zc=1 (zero-copy present),
+ *   GPU threads), snap=0|1 (default 1, 0 with zc=1: flips taken on the GPU thread, so the display gets the finished
+ *   frame; snap=0 takes them on the emu thread and can hand over the previous frame), gpucopy=0 (CPU copy at
+ *   flip), zc=1 (zero-copy present),
  *   zcs=0|1 (with zc=1: copy single-buffered flips, default 1), fsraw=0|1 (default 1: disc reads below Aroma's FS
  *   hooks), preload=1 (whole disc image in RAM at load)
  * tests: autostart=<n> (launcher index, 1-based), autostart_name=<text> (first game whose name contains it),
@@ -223,7 +225,7 @@ static int cfg_split;	/* split=1: unai over two GPU threads (cores 2 and 0) */
 /* zc=1: zero-copy (GX2 samples live VRAM). Default 0, copy at flip: a game can draw into the displayed area after
  * the flip, which zero-copy shows as stray lines over the picture */
 static int cfg_zc;
-static int cfg_defer = 5, cfg_snap, cfg_flip = 3, cfg_autostart = 0, cfg_exit_frames = 0;
+static int cfg_defer = 5, cfg_snap = -1, cfg_flip = 3, cfg_autostart = 0, cfg_exit_frames = 0;
 int cfg_unai = 1;
 int game_loaded;
 static char cfg_test_input[300], cfg_autostart_name[100];	/* test_input=<file>: scripted buttons and screenshots, see read_pads */
@@ -990,6 +992,8 @@ int main(int argc, char **argv)
 	settings_load_global();
 	if (cfg_test_input[0])
 		load_test_input(cfg_test_input);
+	if (cfg_snap < 0)
+		cfg_snap = !cfg_zc;	/* zero-copy draws from VRAM itself; snapshot flips are for the copy path */
 	plog("pcsx_player start: build=%s gpu=%s flip=%d pad1=%x snap=%d defer=%d zc=%d filter=%s zcs=%d fsraw=%d preload=%d", BENCH_BUILD,
 	     cfg_unai ? "unai" : "peops", cfg_flip, cfg_pad[0], cfg_snap, cfg_defer, cfg_zc, present_filter_name(present_filter), present_zc_single, wiiu_fsraw_on,
 	     &pcsxr_wiiu_cd_preload ? pcsxr_wiiu_cd_preload : -1);
