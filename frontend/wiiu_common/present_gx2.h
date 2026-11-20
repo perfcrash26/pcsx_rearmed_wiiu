@@ -18,6 +18,9 @@ void present_osd(const char *text);
 #define PRESENT_UI_W 854
 #define PRESENT_UI_H 480
 void present_ui_show(const uint32_t *rgba);
+/* crosshair cursor i (0 red, 1 blue) at picture coordinates x, y in -1..1 (right, down), hidden while a menu is up */
+#define PRESENT_CURSORS 2
+void present_cursor(int i, int on, float x, float y);
 void present_frame(const void *data, unsigned w, unsigned h, size_t pitch, int rgb565);
 int present_stats(char *out, int size, uint64_t window_us);
 void present_shutdown(void);

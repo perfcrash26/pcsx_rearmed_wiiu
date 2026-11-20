@@ -21,6 +21,7 @@
 #include <coreinit/time.h>
 #include <whb/proc.h>
 #include "player_int.h"
+#include "gun.h"
 #include "present_gx2.h"
 #include "ui/ui.h"
 
@@ -248,6 +249,8 @@ static void live_value(const char *k, char *out, size_t n)
 		snprintf(out, n, "%s", cfg_padmap ? "separate" : "shared");
 	else if (!strcmp(k, "rumble"))
 		snprintf(out, n, "%s", cfg_rumble ? "on" : "off");
+	else
+		gun_setting_get(k, out, n);
 }
 
 static void apply_key(const char *k, const char *v)
@@ -272,13 +275,15 @@ static void apply_key(const char *k, const char *v)
 		for (i = 0; i < 3; i++)
 			if (!strcmp(v, pad_names[i]) && cfg_pad[p] != pad_devs[i]) {
 				cfg_pad[p] = pad_devs[i];
-				if (game_loaded)
+				if (game_loaded && !(gun_ports() & 1u << p))	/* a gun port keeps its gun */
 					retro_set_controller_port_device(p, cfg_pad[p]);
 			}
 	} else if (!strcmp(k, "padmap"))
 		cfg_padmap = !strcmp(v, "separate");
 	else if (!strcmp(k, "rumble"))
 		cfg_rumble = !strcmp(v, "on");
+	else
+		gun_setting(k, v);
 }
 
 /* before a layer first overrides a key, remember what it was (the core default or config.txt) */
@@ -529,6 +534,10 @@ static const char *const padmap_vals[] = { "shared", "separate" };
 static const char *const padmap_labels[] = { "GamePad + controller 1", "GamePad alone" };
 static const char *const onoff_vals[] = { "on", "off" };
 static const char *const onoff_labels[] = { "On", "Off" };
+static const char *const offon_vals[] = { "off", "on" };
+static const char *const offon_labels[] = { "Off", "On" };
+static const char *const gun_vals[] = { "auto", "off", "guncon", "justifier" };
+static const char *const gun_labels[] = { "Auto (gun games)", "Off", "GunCon (Namco)", "Justifier (Konami)" };
 
 static int page_controls(kvs *scope)
 {
@@ -549,6 +558,12 @@ static int page_controls(kvs *scope)
 	row_frontend(&rows_buf[n++], "rumble", "Rumble",
 		     "DualShock vibration on the GamePad and Pro Controllers (Classic Controllers have no motor). Needs the DualShock controller type.",
 		     2, onoff_vals, onoff_labels, 0);
+	row_frontend(&rows_buf[n++], "gun", "Light gun",
+		     "Auto: known gun games get light guns (Wii Remotes by number, then GamePad touch). Applies at once.",
+		     4, gun_vals, gun_labels, 0);
+	row_frontend(&rows_buf[n++], "gun_swap", "Swap guns 1 and 2",
+		     "For example to play alone on GamePad touch while a Wii Remote is on: touch becomes gun 1.",
+		     2, offon_vals, offon_labels, 0);
 	return rows_page("Controls", scope, rows_buf, n);
 }
 
@@ -647,7 +662,7 @@ static int page_settings(kvs *scope)
 	items[0].label = "Display";
 	items[0].help = "Display filter and dithering.";
 	items[1].label = "Controls";
-	items[1].help = "Controller types for players 1-4, which controller is player 1, multitap, rumble.";
+	items[1].help = "Controller types for players 1-4, which controller is player 1, multitap, rumble, light guns.";
 	items[2].label = "System";
 	items[2].help = "BIOS, region and renderer.";
 	items[3].label = "Advanced";

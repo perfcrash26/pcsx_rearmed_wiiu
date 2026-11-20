@@ -28,6 +28,12 @@
  *   flip), zc=1 (zero-copy present),
  *   zcs=0|1 (with zc=1: copy single-buffered flips, default 1), fsraw=0|1 (default 1: disc reads below Aroma's FS
  *   hooks), preload=1 (whole disc image in RAM at load)
+ *   gun=auto|off|guncon|justifier (light guns on ports 1-2; auto: gun games by disc serial, gun_db.c), gun_swap=on
+ *   (swap guns 1 and 2), gun_cross=off (no crosshair for Wii Remote aim), gun_bar=auto|both|tv|gamepad (the
+ *   sensor bars on during gun games, the TV bar and the GamePad's IR lights; auto: both, TV only while the GamePad
+ *   is a touch gun next to a Remote); see gun.c. A Wii Remote
+ *   without a Pro or Classic Controller is never a pad: a light gun in gun games, and it works the menus (D-pad,
+ *   A, B, HOME).
  * tests: autostart=<n> (launcher index, 1-based), autostart_name=<text> (first game whose name contains it),
  *   test_input=<file> (scripted buttons and "shot" points, one tick per frame / menu step; see read_pads),
  *   exit_frames=<n> (then quit; logs CEMU_RUN_DONE), test_save=<frame> / test_load=<frame> (save / load a state),
@@ -61,7 +67,10 @@
 #include "present_gx2.h"
 #include "audio_ax.h"
 #include "player_int.h"
+#include "gun.h"
 #include "ui/ui.h"
+
+extern char CdromId[10];	/* the core's disc serial (libpcsxcore/misc.c), set by retro_load_game */
 
 #ifndef BENCH_BUILD
 #define BENCH_BUILD "dev"
@@ -323,6 +332,8 @@ static void read_config_file(const char *path)
 			snprintf(cfg_autostart_name, sizeof(cfg_autostart_name), "%s", eq);
 		else if (!strcmp(buf, "test_input"))
 			snprintf(cfg_test_input, sizeof(cfg_test_input), "%s", eq);
+		else if (gun_setting(buf, eq))
+			;
 		else if (!strncmp(buf, "opt.", 4) && n_overrides < MAX_OPTS) {
 			snprintf(cfg_overrides[n_overrides][0], 64, "%s", buf + 4);
 			snprintf(cfg_overrides[n_overrides][1], 64, "%s", eq);
@@ -561,9 +572,18 @@ static uint32_t vpad_hold_raw;	/* every controller's buttons as GamePad bits: co
 /* test_input=<file>: a button script for Cemu tests, one tick per read_pads (in game and in the menus):
  *   <tick> <ticks held> <button>[+<button>...]   (a b x y up down left right l r zl zr plus minus home; GamePad,
  *                                                 or p2.<button> .. p4.<button> for players 2-4)
- *   <tick> shot <name>                           (logs "SHOT <name>": the test driver takes a screenshot) */
+ *   <tick> shot <name>                           (logs "SHOT <name>": the test driver takes a screenshot)
+ *   <tick> <ticks held> touch <x> <y>            (GamePad touch at x, y of the 854 x 480 screen: the touch gun)
+ *   <tick> <ticks held> remote<N> <x> <y> [<button>[+<button>...]]   (a Wii Remote on channel N pointing at x, y,
+ *                                                 buttons b a 1 2 plus minus up down left right home z c; it stays
+ *                                                 connected for the rest of the run) */
 #define SCRIPT_MAX 256
-static struct { uint32_t tick, len, bits, player; char shot[40]; } script[SCRIPT_MAX];
+enum { SCR_BUTTONS, SCR_TOUCH, SCR_REMOTE };
+static struct {
+	uint32_t tick, len, bits, player;
+	char shot[40];
+	int kind, x, y;			/* touch / remote lines: kind, point; player = Remote channel, bits = WPAD buttons */
+} script[SCRIPT_MAX];
 static int n_script;
 static uint32_t input_tick;
 static const struct { const char *name; uint32_t bit; } script_buttons[] = {
@@ -596,6 +616,27 @@ static void load_test_input(const char *path)
 		if (sscanf(line, "%u %u %119s", &t, &len, what) != 3)
 			continue;
 		script[n_script].len = len;
+		if (!strcmp(what, "touch") || (!strncmp(what, "remote", 6) && what[6] >= '1' && what[6] <= '4')) {
+			static const struct { const char *name; uint32_t bit; } wb[] = {
+				{ "b", WPAD_BUTTON_B }, { "a", WPAD_BUTTON_A }, { "1", WPAD_BUTTON_1 }, { "2", WPAD_BUTTON_2 },
+				{ "plus", WPAD_BUTTON_PLUS }, { "minus", WPAD_BUTTON_MINUS }, { "up", WPAD_BUTTON_UP },
+				{ "down", WPAD_BUTTON_DOWN }, { "left", WPAD_BUTTON_LEFT }, { "right", WPAD_BUTTON_RIGHT },
+				{ "home", WPAD_BUTTON_HOME }, { "z", WPAD_BUTTON_Z }, { "c", WPAD_BUTTON_C },
+			};
+			char btn[80] = "";
+			script[n_script].kind = what[0] == 't' ? SCR_TOUCH : SCR_REMOTE;
+			script[n_script].player = what[0] == 't' ? 0 : what[6] - '1';
+			if (sscanf(line, "%*u %*u %*s %d %d %79s", &script[n_script].x, &script[n_script].y, btn) < 2)
+				continue;
+			for (tok = strtok_r(btn, "+", &save); tok; tok = strtok_r(NULL, "+", &save)) {
+				unsigned i;
+				for (i = 0; i < sizeof(wb) / sizeof(wb[0]); i++)
+					if (!strcmp(tok, wb[i].name))
+						script[n_script].bits |= wb[i].bit;
+			}
+			n_script++;
+			continue;
+		}
 		for (tok = strtok_r(what, "+", &save); tok; tok = strtok_r(NULL, "+", &save)) {
 			unsigned i;
 			if (tok[0] == 'p' && tok[1] >= '1' && tok[1] <= '4' && tok[2] == '.') {
@@ -618,6 +659,8 @@ static uint32_t script_bits(uint32_t t, unsigned p)
 	uint32_t b = 0;
 	int i;
 	for (i = 0; i < n_script; i++) {
+		if (script[i].kind != SCR_BUTTONS)
+			continue;	/* script_guns */
 		if (script[i].shot[0]) {
 			if (p == 0 && script[i].tick == t) {
 				plog("SHOT %s", script[i].shot);
@@ -627,6 +670,19 @@ static uint32_t script_bits(uint32_t t, unsigned p)
 			b |= script[i].bits;
 	}
 	return b;
+}
+
+/* the scripted touch and Remote lines active at tick t, fed to the guns */
+static void script_guns(uint32_t t)
+{
+	int i;
+	for (i = 0; i < n_script; i++)
+		if (script[i].kind != SCR_BUTTONS && t >= script[i].tick && t < script[i].tick + script[i].len) {
+			if (script[i].kind == SCR_TOUCH)
+				gun_feed_script_touch(script[i].x, script[i].y);
+			else
+				gun_feed_script_remote(script[i].player, script[i].x, script[i].y, script[i].bits);
+		}
 }
 
 /* GamePad-style bits and sticks into a player's state */
@@ -671,6 +727,7 @@ static void read_pads(void)
 	memset(pad_bits_p, 0, sizeof(pad_bits_p));
 	memset(pad_axis_p, 0, sizeof(pad_axis_p));
 	vpad_hold_raw = 0;
+	gun_begin();
 	if (VPADRead(VPAD_CHAN_0, &fresh, 1, &ve) == 1 && ve == VPAD_READ_SUCCESS) {
 		vs = fresh;
 		vs_ok = 1;
@@ -679,6 +736,8 @@ static void read_pads(void)
 	if (vs_ok) {
 		vpad_hold_raw = vs.hold;
 		add_player(0, vs.hold, vs.leftStick.x, vs.leftStick.y, vs.rightStick.x, vs.rightStick.y);
+		gun_feed_touch(&vs);
+		gun_feed_gamepad(vs.hold);
 	}
 	for (ch = 0; ch < 4; ch++) {
 		KPADStatus k1, ks;
@@ -694,7 +753,12 @@ static void read_pads(void)
 		if (ks_ok[ch]) {
 			ks = last_ks[ch];
 			ext = ks.extensionType;
-			if (ks.extensionType == WPAD_EXT_PRO_CONTROLLER) {
+			if (ext == WPAD_EXT_CORE || ext == WPAD_EXT_NUNCHUK || ext == WPAD_EXT_MPLUS || ext == WPAD_EXT_MPLUS_NUNCHUK) {
+				/* a bare Wii Remote (+ Nunchuk): never a pad; a light gun in gun games, upright buttons in the menus */
+				type = 0;
+				gun_feed_remote(ch, &ks);
+				vpad_hold_raw |= gun_remote_menu_bits(ks.hold);
+			} else if (ext == WPAD_EXT_PRO_CONTROLLER) {
 				type = 1;
 				for (i = 0; i < sizeof(pro_vpad) / sizeof(pro_vpad[0]); i++)
 					if (ks.pro.hold & pro_vpad[i].pro)
@@ -709,14 +773,20 @@ static void read_pads(void)
 				add_player(channel_player(ch), bits, ks.classic.leftStick.x, ks.classic.leftStick.y,
 					   ks.classic.rightStick.x, ks.classic.rightStick.y);
 			} else
-				type = 0;
+				type = 3;
 		}
+		if (type != 0)
+			gun_feed_remote_gone(ch);	/* no bare Remote on this channel (gone, or another extension) */
 		vpad_hold_raw |= bits;
+		gun_feed_pad_start(!!(bits & VPAD_BUTTON_PLUS));
 		if (type != chan_type[ch]) {
-			if (type >= 0 || chan_type[ch] >= 0)
-				plog("controllers: channel %u %s (ext 0x%x, player %u)", ch + 1,
-				     type == 1 ? "Pro Controller" : type == 2 ? "Classic Controller" : type == 0 ? "Wii Remote (not used)"
-										   : "gone", ext & 0xff, channel_player(ch) + 1);
+			if (type == 1 || type == 2)
+				plog("controllers: channel %u %s Controller (ext 0x%x, player %u)", ch + 1, type == 1 ? "Pro" : "Classic",
+				     ext & 0xff, channel_player(ch) + 1);
+			else if (type >= 0 || chan_type[ch] >= 0)
+				plog("controllers: channel %u %s (ext 0x%x)", ch + 1,
+				     type == 0 ? "Wii Remote (pointer / light gun, not a pad)" : type == 3 ? "other extension (not used)" : "gone",
+				     ext & 0xff);
 			chan_type[ch] = type;
 		}
 	}
@@ -726,8 +796,14 @@ static void read_pads(void)
 			if (p == 0)
 				vpad_hold_raw |= s;
 			add_player(p, s, 0, 0, 0, 0);
+			if (p == 0)
+				gun_feed_gamepad(s);
+			else
+				gun_feed_pad_start(!!(s & VPAD_BUTTON_PLUS));
 		}
+		script_guns(input_tick);
 	}
+	gun_end();
 	input_tick++;
 	if ((vpad_hold_raw & (VPAD_BUTTON_MINUS | VPAD_BUTTON_PLUS)) == (VPAD_BUTTON_MINUS | VPAD_BUTTON_PLUS))
 		quit_hold++;
@@ -777,6 +853,8 @@ static int16_t input_state(unsigned port, unsigned device, unsigned index, unsig
 	}
 	if (device == RETRO_DEVICE_ANALOG && index < 2 && id < 2)
 		return pad_axis_p[port][index][id];
+	if (device == RETRO_DEVICE_LIGHTGUN)
+		return gun_state(port, id);
 	return 0;
 }
 
@@ -1052,6 +1130,7 @@ int main(int argc, char **argv)
 			retro_set_controller_port_device(p, cfg_pad[p]);
 		plog("controllers: players 1-4 0x%x 0x%x 0x%x 0x%x, %s, rumble %s", cfg_pad[0], cfg_pad[1], cfg_pad[2], cfg_pad[3],
 		     cfg_padmap ? "GamePad alone is player 1" : "GamePad and controller 1 are player 1", cfg_rumble ? "on" : "off");
+		gun_start(CdromId, cfg_pad);	/* gun games: light guns on ports 1-2 for this game only */
 	}
 	discs_setup(g);
 	if (cfg_split && gpulib_split)
@@ -1159,6 +1238,7 @@ int main(int argc, char **argv)
 		}
 	}
 	rumble_update(1);
+	gun_stop();
 	pl_vout_raw_cb = NULL;
 	if (&gpulib_snap_mode)
 		gpulib_snap_mode = 0;

@@ -60,6 +60,8 @@ static int fgroups_ok;
 static GX2Sampler point_sampler;
 static void osd_init(void);
 static void ui_init(void);
+static void cursor_init(void);
+static void cursor_serve(void);
 static void present_wake(void);
 static GX2RBuffer pos_buf, uv_buf;
 static GX2Texture tex;
@@ -130,7 +132,10 @@ int present_init(void)
 
 	osd_init();
 	ui_init();
+	cursor_init();
 	ts = MEMAllocFromDefaultHeapEx(4 * sizeof(uint64_t), 64);
+	if (!ts)
+		return 0;
 	memset(ts, 0, 4 * sizeof(uint64_t));
 	DCFlushRange(ts, 4 * sizeof(uint64_t));
 	ready = 1;
@@ -180,7 +185,7 @@ int present_filter_parse(const char *name)
 }
 
 /* ---- on-screen text (present_osd): one line in a 5x7 font, top left of the picture, for OSD_SECS ---- */
-#define OSD_W 128	/* 21 characters */
+#define OSD_W 256	/* 42 characters */
 #define OSD_H 16
 #define OSD_SECS 2
 static const uint8_t osd_font[][8] = {	/* char, then 7 rows of 5 bits (bit 4 = left) */
@@ -220,7 +225,7 @@ static int osd_ok;
 /* the box: top left of the 4:3 picture, the texture at 3x on the TV, cut to the text's width (w texels) */
 static void osd_set_width(unsigned w)
 {
-	float x1 = -0.72f + 0.60f * w / OSD_W, u1 = (float)w / OSD_W;
+	float x1 = -0.72f + 1.20f * w / OSD_W, u1 = (float)w / OSD_W;
 	float pos[] = { -0.72f, 0.80f, x1, 0.80f, x1, 0.93f, -0.72f, 0.93f };
 	float uv[] = { 0.0f, 1.0f, u1, 1.0f, u1, 0.0f, 0.0f, 0.0f };
 	memcpy(GX2RLockBufferEx(&osd_pos_buf, 0), pos, sizeof(pos));
@@ -373,6 +378,101 @@ void present_ui_show(const uint32_t *rgba)
 	present_wake();
 }
 
+/* ---- cursors (present_cursor): small crosshairs over the picture, one colour each (light gun aim). Positions are
+ * picture coordinates; the GX2 thread moves the quads after its swap wait, when the GPU is done with them. ---- */
+#define CUR_TEX 16
+#define CUR_HALF_X 0.022f	/* half size on screen, NDC: about 28 x 28 pixels on a 1280 x 720 TV */
+#define CUR_HALF_Y 0.039f
+static GX2Texture cur_tex[PRESENT_CURSORS];
+static GX2RBuffer cur_pos_buf[PRESENT_CURSORS], cur_uv_buf;
+static volatile float cur_x[PRESENT_CURSORS], cur_y[PRESENT_CURSORS];
+static volatile int cur_on[PRESENT_CURSORS];
+static int cur_shown[PRESENT_CURSORS];	/* GX2 thread: cur_on as of cursor_serve, whose quads are written */
+static int cur_ok;
+
+static void cursor_init(void)
+{
+	static const float uv[] = { 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f };
+	static const uint32_t colour[PRESENT_CURSORS] = { 0xff3030ff, 0x30a0ffff };	/* gun 1 red, gun 2 blue */
+	int i, x, y;
+	cur_uv_buf.flags = GX2R_RESOURCE_BIND_VERTEX_BUFFER | GX2R_RESOURCE_USAGE_CPU_READ | GX2R_RESOURCE_USAGE_CPU_WRITE |
+			   GX2R_RESOURCE_USAGE_GPU_READ;
+	cur_uv_buf.elemSize = 8;
+	cur_uv_buf.elemCount = 4;
+	GX2RCreateBuffer(&cur_uv_buf);
+	memcpy(GX2RLockBufferEx(&cur_uv_buf, 0), uv, sizeof(uv));
+	GX2RUnlockBufferEx(&cur_uv_buf, 0);
+	for (i = 0; i < PRESENT_CURSORS; i++) {
+		GX2Texture *t = &cur_tex[i];
+		uint32_t *img;
+		memset(t, 0, sizeof(*t));
+		t->surface.width = t->surface.height = CUR_TEX;
+		t->surface.depth = 1;
+		t->surface.mipLevels = 1;
+		t->surface.dim = GX2_SURFACE_DIM_TEXTURE_2D;
+		t->surface.format = GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8;
+		t->surface.tileMode = GX2_TILE_MODE_LINEAR_ALIGNED;
+		t->surface.use = GX2_SURFACE_USE_TEXTURE;
+		t->viewNumSlices = 1;
+		t->viewNumMips = 1;
+		t->compMap = 0x00010203;
+		GX2CalcSurfaceSizeAndAlignment(&t->surface);
+		GX2InitTextureRegs(t);
+		img = t->surface.image = MEMAllocFromDefaultHeapEx(t->surface.imageSize, t->surface.alignment);
+		if (!img)
+			return;
+		/* a cross with a gap in the middle, coloured, with a black outline so it shows on light and dark scenes */
+		memset(img, 0, t->surface.imageSize);
+		for (y = 0; y < CUR_TEX; y++)
+			for (x = 0; x < CUR_TEX; x++) {
+				int on_v = (x == 7 || x == 8) && (y < 6 || y > 9), on_h = (y == 7 || y == 8) && (x < 6 || x > 9);
+				int near_v = x >= 6 && x <= 9 && (y < 7 || y > 8), near_h = y >= 6 && y <= 9 && (x < 7 || x > 8);
+				if (on_v || on_h)
+					img[y * t->surface.pitch + x] = colour[i];
+				else if (near_v || near_h)
+					img[y * t->surface.pitch + x] = 0x000000c0;
+			}
+		GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, img, t->surface.imageSize);
+		cur_pos_buf[i].flags = cur_uv_buf.flags;
+		cur_pos_buf[i].elemSize = 8;
+		cur_pos_buf[i].elemCount = 4;
+		if (!GX2RCreateBuffer(&cur_pos_buf[i]))
+			return;
+	}
+	cur_ok = 1;
+}
+
+void present_cursor(int i, int on, float x, float y)
+{
+	if (i < 0 || i >= PRESENT_CURSORS)
+		return;
+	if (on == cur_on[i] && (!on || (x == cur_x[i] && y == cur_y[i])))
+		return;
+	cur_x[i] = x;
+	cur_y[i] = y;
+	cur_on[i] = on;
+	redraw_req = 1;
+	present_wake();
+}
+
+/* GX2 thread, after the swap wait: the quads at the current positions (the picture spans x -0.75..0.75 in NDC) */
+static void cursor_serve(void)
+{
+	int i;
+	if (!cur_ok)
+		return;
+	for (i = 0; i < PRESENT_CURSORS; i++) {
+		float cx = cur_x[i] * 0.75f, cy = -cur_y[i];
+		float pos[] = { cx - CUR_HALF_X, cy - CUR_HALF_Y, cx + CUR_HALF_X, cy - CUR_HALF_Y,
+				cx + CUR_HALF_X, cy + CUR_HALF_Y, cx - CUR_HALF_X, cy + CUR_HALF_Y };
+		cur_shown[i] = cur_on[i];
+		if (!cur_shown[i])
+			continue;
+		memcpy(GX2RLockBufferEx(&cur_pos_buf[i], 0), pos, sizeof(pos));
+		GX2RUnlockBufferEx(&cur_pos_buf[i], 0);
+	}
+}
+
 static GX2RBuffer status_uv_buf;
 static void draw_quad(GX2Texture *t, GX2RBuffer *posb, GX2RBuffer *uvb, WHBGfxShaderGroup *g, GX2Sampler *s);
 static void draw_tex_uv(GX2Texture *t, GX2RBuffer *uvb)
@@ -393,12 +493,17 @@ static void draw_tex(GX2Texture *t)
 		draw_quad(t, &pos_buf, &uv_buf, g, filters[f].point ? &point_sampler : &sampler);
 	if (osd_ok && osd_until && OSGetSystemTime() < osd_until)
 		draw_quad(&osd_tex, &osd_pos_buf, &osd_uv_buf, &group, &point_sampler);
-	if (ui_ok && ui_on) {
+	if ((ui_ok && ui_on) || (cur_ok && (cur_shown[0] || cur_shown[1]))) {
+		int i;
 		GX2SetColorControl(GX2_LOGIC_OP_COPY, 1, FALSE, TRUE);
 		GX2SetBlendControl(GX2_RENDER_TARGET_0, GX2_BLEND_MODE_SRC_ALPHA, GX2_BLEND_MODE_INV_SRC_ALPHA,
 				   GX2_BLEND_COMBINE_MODE_ADD, FALSE, GX2_BLEND_MODE_SRC_ALPHA, GX2_BLEND_MODE_INV_SRC_ALPHA,
 				   GX2_BLEND_COMBINE_MODE_ADD);
-		draw_quad(&ui_tex, &ui_pos_buf, &ui_uv_buf, &group, &sampler);
+		for (i = 0; cur_ok && !ui_on && i < PRESENT_CURSORS; i++)	/* no aim while a menu is up */
+			if (cur_shown[i])
+				draw_quad(&cur_tex[i], &cur_pos_buf[i], &cur_uv_buf, &group, &point_sampler);
+		if (ui_ok && ui_on)
+			draw_quad(&ui_tex, &ui_pos_buf, &ui_uv_buf, &group, &sampler);
 		GX2SetColorControl(GX2_LOGIC_OP_COPY, 0, FALSE, TRUE);
 	}
 }
@@ -979,6 +1084,7 @@ static int gx2_thread_main(int argc, void *argv)
 		DCFlushRange(cur, 2 * sizeof(uint64_t));
 		wait_swap_serving();
 		WHBGfxBeginRender();	/* waits for the previous swap: after this the GPU is done with slot_prev */
+		cursor_serve();
 		t1 = OSGetSystemTime();
 		OSLockMutex(&slot_lock);
 		slot_prev = -1;
