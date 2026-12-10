@@ -1,8 +1,9 @@
 /* AX audio output for the Wii U frontends (audio=1): the core's 44.1 kHz stereo played by two AX voices, left and
  * right, each looping over a ring of 16-bit samples that AX resamples to 48 kHz for the TV and the GamePad. The
- * emulator writes ahead of the play position in small cache-flushed blocks; the AX frame callback (every 3 ms) tracks the play position and steers the
- * resampling ratio by how much is queued, so playback follows the rate the emulator really produces. A full
- * ring makes the emulator wait (audio_ax_pace=1): that holds it to real speed by the audio clock. */
+ * emulator writes ahead of the play position in small cache-flushed blocks; the AX frame callback (every 3 ms)
+ * tracks the play position and steers the resampling ratio by how much is queued, so playback follows the rate the
+ * emulator really produces. A full ring makes the emulator wait (audio_ax_pace=1): that holds it to real speed by
+ * the audio clock. */
 #include <coreinit/cache.h>
 #include <coreinit/thread.h>
 #include <coreinit/time.h>
