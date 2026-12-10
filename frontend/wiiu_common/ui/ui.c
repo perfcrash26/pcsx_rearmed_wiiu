@@ -56,9 +56,8 @@ int ui_text_width(const char *s, int big)
 {
 	const ui_font *f = fnt(big);
 	int w = 0;
-	for (; *s; s++)
-		if (*s >= 32 && *s < 127)
-			w += f->glyphs[*s - 32].advance;
+	for (; *s; s++)	/* as glyph() draws it: other bytes (UTF-8 names) as '?' */
+		w += f->glyphs[(*s >= 32 && *s < 127 ? *s : '?') - 32].advance;
 	return w;
 }
 
