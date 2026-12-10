@@ -22,10 +22,10 @@
  *   opt.<core option>=<value>; gpu=unai|peops; analog=1 (player 1 DualShock); pad1..pad4=standard|dualshock|analog;
  *   padmap=shared|separate (controller 1 is player 1 with the GamePad, or player 2); rumble=on|off (or 1|0);
  *   filter=bilinear|nearest|dedither|xbr|xbr_hi|raa
- *   flip=0|3 (default 3: delayed flip), defer=<n> (deferred JIT compiles per frame, default 5), split=1 (unai on two
- *   GPU threads), snap=0|1 (default 1: flips taken on the GPU thread, so the display gets the finished frame; snap=0
- *   takes them on the emu thread and can hand over the previous frame), gpucopy=0 (CPU copy at flip), fsraw=0|1
- *   (default 1: disc reads below Aroma's FS hooks), preload=1 (whole disc image in RAM at load)
+ *   flip=0|3 (default 3: delayed flip), defer=<n> (deferred JIT compiles per frame, default 5), split=0|1 (default 1:
+ *   unai on two GPU threads), snap=0|1 (default 1: flips taken on the GPU thread, so the display gets the finished
+ *   frame; snap=0 takes them on the emu thread and can hand over the previous frame), gpucopy=0 (CPU copy at flip),
+ *   fsraw=0|1 (default 1: disc reads below Aroma's FS hooks), preload=1 (whole disc image in RAM at load)
  *   gun=auto|off|guncon|justifier (light guns on ports 1-2; auto: gun games by disc serial, gun_db.c), gun_swap=on
  *   (swap guns 1 and 2), gun_cross=off (no crosshair for Wii Remote aim), gun_bar=auto|both|tv|gamepad (the
  *   sensor bars on during gun games, the TV bar and the GamePad's IR lights; auto: both, TV only while the GamePad
@@ -234,7 +234,7 @@ extern int gpu_async_flip_mode __attribute__((weak));	/* gpu_async.c: flip=0|3 *
  * hang a core mid-read); preload=1 reads the whole image into RAM at load instead (backup: ~27 s per 580 MB) */
 #include "fsraw_wiiu.h"
 extern int pcsxr_wiiu_cd_preload __attribute__((weak));
-static int cfg_split;	/* split=1: unai over two GPU threads (cores 2 and 0) */
+static int cfg_split = 1;	/* split=1 (default): unai over two GPU threads (cores 2 and 0) */
 static int cfg_defer = 5, cfg_snap = 1, cfg_flip = 3;
 int cfg_unai = 1;
 int game_loaded;
