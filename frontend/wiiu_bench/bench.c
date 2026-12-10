@@ -786,6 +786,7 @@ static void run_game(const char *label, const char *gpath, int frames)
         blog("hitches %s n=%d over_ms=%d", label, hitch_n, hitch_ms);
     if (bp_enabled()) {
         bp_gwait_line(label);
+        bp_gthr_line(label);
         bp_cdwait_line(label);
         bp_totals_line(label);
         bp_gpu_hist_line(label);

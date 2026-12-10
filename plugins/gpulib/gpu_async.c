@@ -598,9 +598,11 @@ static void split_wait_pos(volatile uint32_t *p, uint32_t target, int stat)
 {
   slock_lock(s_lock);
   if ((int32_t)(*p - target) < 0) {
+    BP_GT_BEGIN();
     STAT(gpu_async_split_stats[stat]++);
     while ((int32_t)(*p - target) < 0 && !b_exit)
       scond_wait(s_cond, s_lock);
+    BP_GT_END(stat == 3 ? GT_B_WAIT : GT_A_SWAIT);	/* stat 3: thread B waiting for A, else A waiting for B */
   }
   (void)stat;
   slock_unlock(s_lock);
@@ -732,9 +734,11 @@ static STRHEAD_RET_TYPE gpu_async_thread_b(void *unused)
       pend_hazard = 0;
     }
     if (pend_bar) {
+      BP_GT_BEGIN();
       slock_lock(s_lock);
       while (!(bar_seq != seen_seq && bar_pos == bar_at) && !b_exit)
         scond_wait(s_cond, s_lock);
+      BP_GT_END(GT_B_WAIT);
       seen_seq = bar_seq;
       b_pos = bar_end;
       scond_broadcast(s_cond);
@@ -746,10 +750,12 @@ static STRHEAD_RET_TYPE gpu_async_thread_b(void *unused)
     }
     len = RDPOS(agpu->pos_added) - b_pos;
     if (len <= 0) {
+      BP_GT_BEGIN();
       slock_lock(s_lock);
       if (RDPOS(agpu->pos_added) == b_pos && !b_exit)
         scond_wait_timeout(s_cond, s_lock, 2000);	/* A's moves wake B; adds that don't kick A wait for this */
       slock_unlock(s_lock);
+      BP_GT_END(GT_B_IDLE);
       continue;
     }
     pos = b_pos & AGPU_BUF_MASK;
@@ -949,7 +955,11 @@ static STRHEAD_RET_TYPE gpu_async_thread(void *unused)
       agpu->idle = 1;
       STAT(gpu_async_stats[1]++);
       //agpu_log(&gpu, "%u/%u sleep\n", agpu->pos_used, RDPOS(agpu->pos_added));
-      scond_wait(agpu->cond_use, agpu->lock);
+      {
+        BP_GT_BEGIN();
+        scond_wait(agpu->cond_use, agpu->lock);
+        BP_GT_END(GT_A_IDLE);
+      }
       continue;
     }
 #ifdef GPU_DUAL
@@ -1119,7 +1129,11 @@ static int do_snap(struct psx_gpu *gpu, const union cmd_snap *cmd)
 {
   renderer_flush_queues();
   STAT(gpu_async_snaps++);
-  gpu_async_snap_cb(gpu->vram, cmd->ofs, cmd->w, cmd->h, cmd->sstride, cmd->flags);
+  {
+    BP_GT_BEGIN();
+    gpu_async_snap_cb(gpu->vram, cmd->ofs, cmd->w, cmd->h, cmd->sstride, cmd->flags);
+    BP_GT_END(GT_A_SNAP);
+  }
   return sizeof(*cmd) / 4;
 }
 

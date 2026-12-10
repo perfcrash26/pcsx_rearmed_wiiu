@@ -62,9 +62,11 @@ double bp_ticks_per_us(void)
 
 static void cw_reset(void);
 static void gw_reset(void);
+static void gt_reset(void);
 void bp_reset(void)
 {
 	gw_reset();
+	gt_reset();
 	cw_reset();
 	memset(bp_ticks, 0, sizeof(bp_ticks));
 	memset(bp_cnt, 0, sizeof(bp_cnt));
@@ -117,6 +119,46 @@ void bp_gwait_line(const char *label)
 	}
 	blog("%s", line);
 }
+uint64_t bp_gt_ticks[GT_NUM];
+static uint64_t gt_mark[GT_NUM];
+static uint32_t gt_wall_mark;
+static int gt_wall_valid;
+static void gt_reset(void)
+{
+	memcpy(gt_mark, bp_gt_ticks, sizeof(gt_mark));	/* the GPU thread may be adding: mark, don't clear */
+	gt_wall_mark = bp_now();
+	gt_wall_valid = 1;
+}
+
+/* "gthr <label> a_draw=% a_flip=% a_waitb=% a_idle=% [b_draw=% b_waita=% b_idle=%]": GPU thread time since the last
+ * call, as % of wall time (b_ only while split thread B ran). The first call only sets the mark. */
+void bp_gthr_line(const char *label)
+{
+	uint64_t d[GT_NUM];
+	uint32_t now = bp_now();
+	double wall = (uint32_t)(now - gt_wall_mark), a_draw, b_draw;
+	int r, valid = gt_wall_valid;
+	for (r = 0; r < GT_NUM; r++) {
+		d[r] = bp_gt_ticks[r] - gt_mark[r];
+		gt_mark[r] = bp_gt_ticks[r];
+	}
+	gt_wall_mark = now;
+	gt_wall_valid = 1;
+	if (!valid || wall <= 0)
+		return;
+#define GT_PCT(t) ((t) * 100.0 / wall)
+	a_draw = 100.0 - GT_PCT(d[GT_A_IDLE] + d[GT_A_SNAP] + d[GT_A_SWAIT]);
+	b_draw = 100.0 - GT_PCT(d[GT_B_IDLE] + d[GT_B_WAIT]);
+	if (d[GT_B_IDLE] + d[GT_B_WAIT])
+		blog("gthr %s a_draw=%.1f a_flip=%.1f a_waitb=%.1f a_idle=%.1f b_draw=%.1f b_waita=%.1f b_idle=%.1f", label,
+		     a_draw, GT_PCT(d[GT_A_SNAP]), GT_PCT(d[GT_A_SWAIT]), GT_PCT(d[GT_A_IDLE]),
+		     b_draw, GT_PCT(d[GT_B_WAIT]), GT_PCT(d[GT_B_IDLE]));
+	else
+		blog("gthr %s a_draw=%.1f a_flip=%.1f a_waitb=%.1f a_idle=%.1f", label,
+		     a_draw, GT_PCT(d[GT_A_SNAP]), GT_PCT(d[GT_A_SWAIT]), GT_PCT(d[GT_A_IDLE]));
+#undef GT_PCT
+}
+
 uint64_t bp_cw_ticks[CW_NUM], bp_cdt_ticks;
 uint32_t bp_cw_n[CW_NUM], bp_cdt_n, bp_cdt_max;
 static uint64_t cw_mark_t[CW_NUM], cdt_mark_t;
@@ -263,6 +305,7 @@ uint32_t bp_jit_count(void) { return 0; }
 
 void bp_reset(void) {}
 void bp_gwait_line(const char *label) { (void)label; (void)gwnames; }
+void bp_gthr_line(const char *label) { (void)label; }
 void bp_cdwait_line(const char *label) { (void)label; }
 uint64_t bp_cdwait_ticks(void) { return 0; }
 void bp_enable(int on) { (void)on; }

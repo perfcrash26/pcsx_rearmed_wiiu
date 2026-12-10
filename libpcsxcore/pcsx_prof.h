@@ -134,6 +134,19 @@ extern uint32_t bp_gw_n[GW_NUM];
 #endif
 void bp_gwait_line(const char *label);	/* logs "gwait" since the last call */
 
+/* GPU thread time (gpu_async.c): thread A idle (no commands), in the flip callback (frame copy handoff), waiting for
+ * split thread B; thread B idle, waiting for A. The rest of each thread's time is drawing and other commands. */
+enum bp_gthr { GT_A_IDLE = 0, GT_A_SNAP, GT_A_SWAIT, GT_B_IDLE, GT_B_WAIT, GT_NUM };
+#if defined(PCSX_PROF) && PCSX_PROF > 0
+extern uint64_t bp_gt_ticks[GT_NUM];
+#define BP_GT_BEGIN()	uint32_t bp_gt_t0_ = bp_on ? bp_now() : 0
+#define BP_GT_END(r)	do { if (bp_on) bp_gt_ticks[r] += (uint32_t)(bp_now() - bp_gt_t0_); } while (0)
+#else
+#define BP_GT_BEGIN()	((void)0)
+#define BP_GT_END(r)	((void)0)
+#endif
+void bp_gthr_line(const char *label);	/* logs "gthr" (% of wall time) since the last call */
+
 /* disc data (cdrom-async.c): the emulation thread waiting for the prefetching CD thread (CW_LOCK) or reading a
  * sector itself (CW_READ, a prefetch miss), and the CD thread's own sector reads (the SD time hides there) */
 enum bp_cdwait { CW_LOCK = 0, CW_READ, CW_NUM };

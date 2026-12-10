@@ -422,6 +422,7 @@ void stats_window_emit(const char *label, double fps_target)
     if (bp_enabled()) {
         bp_counters_line(label);
         bp_gwait_line(label);
+        bp_gthr_line(label);
         bp_cdwait_line(label);
     }
     stats_window_reset();
