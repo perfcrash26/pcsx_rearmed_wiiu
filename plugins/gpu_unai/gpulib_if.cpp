@@ -312,6 +312,37 @@ static inline int sr_hit(const struct sset &s, s32 x0, s32 y0, s32 x1, s32 y1)
   return 0;
 }
 
+static inline int sr_overlap(const struct srect &a, const struct srect &b)
+{
+  return a.x1 > a.x0 && b.x1 > b.x0 && a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+}
+
+/* one command drawn by a single instance (see the solo case in renderer_do_cmd_list): instance A (phase 0) draws
+ * every line, instance B (phase 1) an empty drawing area, so its state changes (texture page) still happen */
+static int split_solo;
+static u16 split_solo_area[4];
+static void split_solo_begin(void)
+{
+  split_solo = 1;
+  if (gpu_unai.inn.split_phase == 0) {
+    gpu_unai.inn.split_li = 0;
+    gpu_unai.inn.ilace_mask = 0;
+  } else {
+    memcpy(split_solo_area, gpu_unai.DrawingArea, sizeof(split_solo_area));
+    gpu_unai.DrawingArea[2] = gpu_unai.DrawingArea[0];
+    gpu_unai.DrawingArea[3] = gpu_unai.DrawingArea[1];
+  }
+}
+static void split_solo_end(void)
+{
+  split_solo = 0;
+  if (gpu_unai.inn.split_phase == 0) {
+    gpu_unai.inn.split_li = 1;
+    gpu_unai.inn.ilace_mask = 1;
+  } else
+    memcpy(gpu_unai.DrawingArea, split_solo_area, sizeof(split_solo_area));
+}
+
 /* what a drawing command writes (d: its bounding box in the drawing area) and, if textured, reads (t: the part of
  * the texture page its UVs cover, c: its CLUT). Coarser when unsure: the whole drawing area, the whole page. */
 static int split_prim_rects(u32 cmd, const le32_t *list, struct srect *d, struct srect *t, struct srect *c)
@@ -494,8 +525,14 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
       if (cmd >= 0x20 && cmd < 0x80) {
         struct srect d, t, c;
         int tex = split_prim_rects(cmd, list, &d, &t, &c);
-        if (!split_cleared && ((tex && (sr_hit(sD, t.x0, t.y0, t.x1, t.y1) || sr_hit(sD, c.x0, c.y0, c.x1, c.y1))) ||
-                               sr_hit(sR, d.x0, d.y0, d.x1, d.y1))) {
+        /* a textured command reading its own destination (a frame buffer effect drawn from the rows below it,
+         * MGS's intro) can't be split by lines: each instance would read rows the other is rewriting. It goes solo
+         * (split_solo): the instances meet, A draws all the lines in order, B none, and both record its
+         * destination as read too, so later work there by B meets A first. */
+        int solo = tex && (sr_overlap(t, d) || sr_overlap(c, d));
+        if (!split_cleared &&
+            (solo || (tex && (sr_hit(sD, t.x0, t.y0, t.x1, t.y1) || sr_hit(sD, c.x0, c.y0, c.x1, c.y1))) ||
+             sr_hit(sR, d.x0, d.y0, d.x1, d.y1))) {
           cmd = SPLIT_HAZARD;
           goto breakloop;
         }
@@ -504,6 +541,10 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
         if (tex) {
           sr_add(sR, t.x0, t.y0, t.x1, t.y1);
           sr_add(sR, c.x0, c.y0, c.x1, c.y1);
+        }
+        if (solo) {
+          sr_add(sR, d.x0, d.y0, d.x1, d.y1);
+          split_solo_begin();
         }
       } else if (cmd == 0x02) {
         u32 xy = le32_to_u32(list[1]), wh = le32_to_u32(list[2]);
@@ -929,9 +970,13 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
         gpuGP0Cmd_0xEx(gpu_unai, cmd_word);
       } break;
     }
+    if (split_solo)
+      split_solo_end();
   }
 
 breakloop:
+  if (split_solo)
+    split_solo_end();
   ex_regs[1] &= ~0x1ff;
   ex_regs[1] |= gpu_unai.GPU_GP1 & 0x1ff;
 
