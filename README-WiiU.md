@@ -1,4 +1,4 @@
-# PCSX ReARMed Upscaled: a PlayStation emulator for the Wii U
+# PCSX ReARMed Upscaled
 
 A native Wii U build of **PCSX ReARMed**, aiming for upscaled resolution at full speed.
 
@@ -13,7 +13,7 @@ See: AI / Claude Disclosure below
 
 ## Status as of r26-Exp1
 
-Every game tested runs at full speed with sound, at native resolution. Upscaling is not built yet: 6 of 23 bench
+Every game tested runs at full speed with sound, at native resolution. Upscaling is not built yet: only 6 of 23 bench
 games have the speed for 2x. See [benches](wiiu/BENCHES-WiiU.md).
 
 See also:

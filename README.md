@@ -1,5 +1,7 @@
 # PCSX ReARMed Upscaled
 
+![PCSX ReARMed Upscaled](frontend/wiiu_player/icon.png)
+
 An experimental native Wii U build of PCSX ReARMed, the PlayStation emulator.
 
 - **[README-WiiU.md](README-WiiU.md)**: the Wii U build
