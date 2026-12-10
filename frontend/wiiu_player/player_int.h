@@ -69,13 +69,28 @@ void rumble_update(int stop);		/* each frame; stop=1 when the game pauses or end
 void load_test_input(const char *path);
 #endif
 
+/* player_settings.c: the settings files (settings.txt, gamecfg/<game>.txt) as key/value layers */
+#define KV_MAX 160
+typedef struct {
+	int n, dirty;
+	char key[KV_MAX][72], val[KV_MAX][64];
+} kvs;
+extern kvs st_global, st_game;		/* all games, this game */
+extern char game_cfg_path[400], game_title[256];
+extern const char *const pad_names[3], *const pad_labels[3];	/* controller types: settings values and page labels */
+void kv_save(kvs *s, const char *path);
+void live_value(const char *k, char *out, size_t n);	/* the value a key has right now */
+void setting_change(kvs *scope, const char *k, const char *v);
+void scope_reset(kvs *scope);
+void display_name(int g, char *out, size_t n);	/* player_menu.c: the game's name without extension and disc part */
+
 /* player_menu.c */
 int menu_launcher(void);	/* the game to play (games[] index), -1: quit */
 #ifdef WIIU_DIAG
 int menu_autostart(int n, const char *name);	/* test keys: launcher entry n (1-based) or the first name match, else -1 */
 #endif
 int menu_ingame(void);			/* 1: quit to the Wii U Menu, 0: resume */
-void settings_load_global(void);	/* settings.txt: before the core reads its options */
+void settings_load_global(void);	/* player_settings.c: settings.txt, before the core reads its options */
 void settings_load_game(int g);		/* gamecfg/<game>.txt: after the game is chosen */
 void settings_apply(void);		/* both layers over the defaults and config.txt */
 void discs_setup(int g);		/* after the game loads: the other discs of a "(Disc N)" set */
