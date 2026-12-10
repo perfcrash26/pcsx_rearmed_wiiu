@@ -16,8 +16,11 @@ NAME="PCSX ReARMed Upscaled"
 SHORT="PCSX Upscaled"
 if [ "$DIAG" = 1 ]; then NAME="$NAME diag"; SHORT="$SHORT diag"; fi
 
-echo ">> building the emulator core (WIIU_DIAG=$DIAG)"
-make -f Makefile.libretro platform=wiiu WIIU_DIAG="$DIAG" -j"$(nproc)"
+# one object dir per flag: make doesn't see a flag change, so a plain build in a tree that held a diag build would
+# otherwise link the diag objects
+OBJDIR=obj/libretro-wiiu; [ "$DIAG" = 1 ] && OBJDIR=obj/libretro-wiiu-diag
+echo ">> building the emulator core (WIIU_DIAG=$DIAG, objects in $OBJDIR)"
+make -f Makefile.libretro platform=wiiu WIIU_DIAG="$DIAG" OBJDIR="$OBJDIR" -j"$(nproc)"
 
 echo ">> building pcsx_player.wuhb ($NAME $VERSION)"
 make -C frontend/wiiu_player player CORE_A=../../pcsx_rearmed_libretro_wiiu.a WIIU_DIAG="$DIAG" VERSION="$VERSION" \
