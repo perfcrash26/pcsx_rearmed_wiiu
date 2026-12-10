@@ -1013,15 +1013,413 @@ static int wiiu_only_key(const char *k)
 }
 #endif
 
-int main(int argc, char **argv)
+/* ---- the job: list.txt, one entry per game run (label|path|key=value,...) ---- */
+static char labels[MAX_GAMES][64], paths[MAX_GAMES][400];
+static int frames_for[MAX_GAMES], input_for[MAX_GAMES];
+static char extra_for[MAX_GAMES][200];
+static char script_for[MAX_GAMES][40];
+static int n_games;
+
+/* reads the job's list.txt into the table above; 0 if there is none */
+static int read_list(void)
 {
     char path[700], buf[512];
-    static char labels[MAX_GAMES][64], paths[MAX_GAMES][400];
-    static int frames_for[MAX_GAMES], input_for[MAX_GAMES];
-    static char extra_for[MAX_GAMES][200];
-    static char script_for[MAX_GAMES][40];
-    int n_games = 0, i;
     FILE *f;
+
+    f = open_job("list.txt", path, sizeof(path));
+    if (f)
+        blog("job: %s", path);
+    if (!f) {
+        blog("no list file %s", path);
+        return 0;
+    }
+    while (n_games < MAX_GAMES && fgets(buf, sizeof(buf), f)) {
+        char *p1, *p2;
+        strip(buf);
+        if (!buf[0] || buf[0] == '#' || !(p1 = strchr(buf, '|')))
+            continue;
+        *p1++ = 0;
+        frames_for[n_games] = default_frames;
+        input_for[n_games] = 1;
+        extra_for[n_games][0] = 0;
+        if ((p2 = strchr(p1, '|'))) {
+            char *kv = p2 + 1, *tok;
+            *p2 = 0;
+            snprintf(extra_for[n_games], sizeof(extra_for[0]), "%s", kv);
+            for (tok = strtok(kv, ","); tok; tok = strtok(NULL, ",")) {
+                if (!strncmp(tok, "frames=", 7))
+                    frames_for[n_games] = atoi(tok + 7);
+                else if (!strcmp(tok, "input=none"))
+                    input_for[n_games] = 0;
+                else if (!strcmp(tok, "input=mash"))
+                    input_for[n_games] = 1;
+                else if (!strcmp(tok, "input=mash2"))
+                    input_for[n_games] = 2;
+                else if (!strncmp(tok, "input=script:", 13)) {
+                    input_for[n_games] = 3;
+                    snprintf(script_for[n_games], sizeof(script_for[0]), "%s", tok + 13);
+                }
+            }
+        }
+        snprintf(labels[n_games], sizeof(labels[0]), "%s", buf);
+        snprintf(paths[n_games], sizeof(paths[0]), "%s", p1);
+        n_games++;
+    }
+    fclose(f);
+    blog("%d games in list", n_games);
+    return 1;
+}
+
+#ifdef __WIIU__
+/* GX2 present and AX audio, if this launch's defaults or any list entry asks for them */
+static void outputs_start(void)
+{
+    int want = present_on || (battery_mode && present_core >= 0), k;	/* battery: GamePad status */
+    for (k = 0; k < n_games; k++)
+        if (strstr(extra_for[k], "present=") && !strstr(extra_for[k], "present=0"))
+            want = 1;
+    if (want) {
+        if (present_core >= 0) {
+            present_ready = present_thread_start(present_core);
+            blog("present: GX2 thread on core %d %s (raw_fmt=0x%x raw_comp=0x%08x)", present_core,
+                 present_ready ? "up" : "FAILED", (unsigned)present_raw_fmt, (unsigned)present_raw_comp);
+            blog("present: GPU copy self-test %s", present_gpu_copy_selftest < 0 ? "not run" :
+                 present_gpu_copy_selftest ? "ok (GPU copy at flip on)" : "FAILED (CPU copy at flip)");
+        } else
+            present_ready = present_init();
+        if (!present_ready)
+            blog("present: GX2 init failed, running headless");
+    }
+    if (!present_ready)
+        present_on = 0;
+    want = audio_on;
+    for (k = 0; k < n_games; k++)
+        if (strstr(extra_for[k], "audio=1"))
+            want = 1;
+    if (want) {
+        audio_ready = audio_ax_init();
+        blog("audio: AX %s (two voices, 8192-sample rings, 44.1 -> 48 kHz)", audio_ready ? "up" : "FAILED");
+    }
+    if (!audio_ready)
+        audio_on = 0;
+}
+#endif
+
+/* battery mode: this launch runs one entry, the next one in battery-next.txt. The file is advanced BEFORE the run,
+ * so a run that crashes or hangs is skipped on the next launch; a START without an END in progress.txt is reported
+ * as a CRASH. */
+static void battery_pick(int *first_, int *last_)
+{
+    char st[700], lastline[200] = "", l2[200];
+    FILE *sf;
+    int next = 0, first, last;
+    snprintf(st, sizeof(st), "%s/battery-next.txt", bench_dir);
+    if ((sf = fopen(st, "r"))) {
+        if (fscanf(sf, "%d", &next) != 1)
+            next = 0;
+        fclose(sf);
+    }
+    snprintf(st, sizeof(st), "%s/progress.txt", bench_dir);
+    if ((sf = fopen(st, "r"))) {
+        while (fgets(l2, sizeof(l2), sf))
+            if (l2[0] != '\n')
+                snprintf(lastline, sizeof(lastline), "%s", l2);
+        fclose(sf);
+        strip(lastline);
+        if (!strncmp(lastline, "START ", 6)) {
+            char crash[300];
+            snprintf(crash, sizeof(crash), "RESULT %s status=CRASH (no END: crashed or hung, skipped)", lastline + 6);
+            blog("%s", crash);
+            append_line("results.txt", crash);
+            snprintf(crash, sizeof(crash), "END %s CRASH", lastline + 6);
+            append_line("progress.txt", crash);
+        }
+    }
+    if (next < 0 || next >= n_games)
+        next = 0;	/* wrap: a finished battery starts over */
+    first = next;
+    last = next + 1;
+    snprintf(st, sizeof(st), "%s/battery-next.txt", bench_dir);
+    if ((sf = fopen(st, "w"))) {
+        fprintf(sf, "%d\n", last);
+        fclose(sf);
+    }
+    snprintf(st, sizeof(st), "%s/battery-norelaunch", bench_dir);
+    battery_relaunch = last < n_games;
+    if (battery_relaunch && (sf = fopen(st, "r"))) {
+        fclose(sf);
+        battery_relaunch = 0;	/* the Cemu harness launches each run itself */
+        blog("[battery] battery-norelaunch: back to the menu after this run");
+    }
+    blog("[battery] run %d/%d: %s", first + 1, n_games, labels[first]);
+    battery_run = first;
+    battery_n = n_games;
+    *first_ = first;
+    *last_ = last;
+}
+
+/* one list entry: its key=value overrides (present=, sampler=, pace=, opt.<key>=<value>, ...), the run, its
+ * summary lines, then this launch's defaults again */
+static void run_entry(int i)
+{
+    /* per-game overrides from list.txt: present=, sampler=, pace=, opt.<key>=<value> */
+    int save_present = present_on, save_sampler = sampler_on, save_pace = pace_on, save_opts = n_opts, save_audio = audio_on, save_shots = shots_on;
+    int run_prof = prof_default, run_unai = 0, run_flip = 0, run_zcs = 1, run_zcheck = 0;
+    int run_snap = 0, run_hostraw = 0;
+    int run_gpucopy = 1, run_xferbatch = 0;
+    int run_split = 0;
+    int run_pcdump = 0;
+    int run_psxout = 0;
+    int run_defer = 0, run_hot = 128, run_idlecomp = 0;
+    int run_chaos = 0;
+    char kv[200], *tok;
+    snprintf(kv, sizeof(kv), "%s", extra_for[i]);
+    stall_test = 0;
+#ifdef __WIIU__
+    crash_test = 0;
+    crash_handler = 1;
+    hb_on = 1;
+    bc_mode = 1;
+    wd_core = 2;
+    io_core = -1;
+    io_size = 2352;
+    io_gap_us = io_solo = 0;
+    io_prio = -1;
+    fs_trace = 0;
+    wiiu_fsraw_on = 0;	/* bench: off unless the run says fsraw=1 */
+    if (&pcsxr_wiiu_cd_bufsize)
+        pcsxr_wiiu_cd_bufsize = 128 * 1024;
+    if (&pcsxr_wiiu_cd_preload)
+        pcsxr_wiiu_cd_preload = 0;
+    if (&pcsxr_wiiu_cdr_core)
+        pcsxr_wiiu_cdr_core = 0;
+#endif
+    for (tok = strtok(kv, ","); tok; tok = strtok(NULL, ",")) {
+        char *eq = strchr(tok, '=');
+        if (!eq) {
+            blog("list key %s ignored (unknown) for %s", tok, labels[i]);
+            continue;
+        }
+        *eq++ = 0;
+        if (!strcmp(tok, "present"))
+            present_on = present_ready ? atoi(eq) : 0;
+        else if (!strcmp(tok, "sampler"))
+            sampler_on = atoi(eq);
+        else if (!strcmp(tok, "pace"))
+            pace_on = atoi(eq);
+        else if (!strcmp(tok, "prof"))
+            run_prof = atoi(eq);
+        else if (!strcmp(tok, "audio"))
+            audio_on = audio_ready ? atoi(eq) : 0;
+        else if (!strcmp(tok, "gpu"))
+            run_unai = !strcmp(eq, "unai");
+        else if (!strcmp(tok, "flip")) {
+            run_flip = atoi(eq);
+            if (run_flip != 0 && run_flip != 3) {
+                blog("flip=%d unsupported (0 or 3), using 0", run_flip);
+                run_flip = 0;
+            }
+        }
+        else if (!strcmp(tok, "zcs"))
+            run_zcs = atoi(eq);
+        else if (!strcmp(tok, "shots"))
+            shots_on = atoi(eq);	/* per run: screenshots write to the card (through Aroma) */
+        else if (!strcmp(tok, "zcheck"))
+            run_zcheck = atoi(eq);
+        else if (!strcmp(tok, "defer"))
+            run_defer = atoi(eq);
+        else if (!strcmp(tok, "hot"))
+            run_hot = atoi(eq);
+        else if (!strcmp(tok, "idlecomp"))
+            run_idlecomp = atoi(eq);
+        else if (!strcmp(tok, "gpucopy"))
+            run_gpucopy = atoi(eq);
+        else if (!strcmp(tok, "xferbatch"))
+            run_xferbatch = atoi(eq);
+        else if (!strcmp(tok, "chaos"))
+            run_chaos = atoi(eq);
+        else if (!strcmp(tok, "stalltest"))
+            stall_test = atoi(eq);
+#ifdef __WIIU__
+        else if (!strcmp(tok, "crashtest"))
+            crash_test = atoi(eq);
+        else if (!strcmp(tok, "crash"))
+            crash_handler = atoi(eq);
+        else if (!strcmp(tok, "hb"))
+            hb_on = atoi(eq);
+        else if (!strcmp(tok, "bc"))
+            bc_mode = atoi(eq);
+        else if (!strcmp(tok, "iostress"))
+            io_core = atoi(eq);
+        else if (!strcmp(tok, "iosize"))
+            io_size = atoi(eq);
+        else if (!strcmp(tok, "iogap"))
+            io_gap_us = atoi(eq);
+        else if (!strcmp(tok, "iosolo"))
+            io_solo = atoi(eq);
+        else if (!strcmp(tok, "cdbuf") && &pcsxr_wiiu_cd_bufsize)
+            pcsxr_wiiu_cd_bufsize = atoi(eq);
+        else if (!strcmp(tok, "cdpreload") && &pcsxr_wiiu_cd_preload)
+            pcsxr_wiiu_cd_preload = atoi(eq);
+        else if (!strcmp(tok, "fsraw"))
+            wiiu_fsraw_on = atoi(eq);
+        else if (!strcmp(tok, "fstrace"))
+            fs_trace = atoi(eq);
+        else if (!strcmp(tok, "ioprio"))
+            io_prio = atoi(eq);
+        else if (!strcmp(tok, "wdcore"))
+            wd_core = atoi(eq);
+        else if (!strcmp(tok, "cdcore")) {
+            if (&pcsxr_wiiu_cdr_core)
+                pcsxr_wiiu_cdr_core = atoi(eq);
+            else
+                blog("cdcore ignored: no Wii U CD-ROM thread in this build");
+        }
+#endif
+        else if (!strcmp(tok, "pcdump"))
+            run_pcdump = atoi(eq);
+        else if (!strcmp(tok, "psxout"))
+            run_psxout = atoi(eq);
+        else if (!strcmp(tok, "split"))
+            run_split = atoi(eq);
+        else if (!strcmp(tok, "snap"))
+            run_snap = atoi(eq);
+        else if (!strcmp(tok, "hostraw"))
+            run_hostraw = atoi(eq);
+        else if (!strcmp(tok, "vramdump"))
+            vramdump_on = atoi(eq);
+        else if (!strncmp(tok, "opt.", 4)) {
+            set_opt(tok + 4, eq);
+            blog("opt %s=%s (for %s)", tok + 4, eq, labels[i]);
+        }
+        else if (!strcmp(tok, "frames") || !strcmp(tok, "input"))
+            ;	/* read with the list */
+#ifndef __WIIU__
+        else if (wiiu_only_key(tok))
+            ;
+#endif
+        else
+            blog("list key %s ignored (unknown) for %s", tok, labels[i]);
+    }
+#ifdef __WIIU__
+    pl_vout_raw_cb = present_on >= 2 && present_thread_active() ? bench_raw_vout : NULL;
+    present_zc_single = run_zcs;
+    present_zc_single_copies = 0;
+    present_zcheck = run_zcheck;
+    present_zcheck_draws = present_zcheck_changed = 0;
+    present_gpu_copy = run_gpucopy && present_gpu_copy_selftest != 0;
+    present_gpu_copies = present_gpu_copy_fallbacks = 0;
+    present_gpu_copy_ticks(1);
+    (void)run_hostraw;
+#else
+    (void)run_zcs;
+    (void)run_zcheck;
+    (void)run_gpucopy;
+    pl_vout_raw_cb = run_hostraw || run_snap ? bench_raw_vout : NULL;
+#endif
+    if (&gpulib_xfer_batch) {	/* piecewise CPU-to-VRAM transfers gathered into one upload (gpu.c) */
+        gpulib_xfer_batch = run_xferbatch;
+        gpulib_xfer_batched = 0;
+    }
+    /* snapshot flips only when the frontend takes every flip itself (else gpulib would read VRAM unsynced) */
+    snap_on = run_snap && pl_vout_raw_cb && &gpulib_snap_mode && &gpu_async_snap_cb && gpulib_queue_snap;
+    if (&gpulib_snap_mode)
+        gpulib_snap_mode = snap_on;
+    if (&gpu_async_snap_cb)
+        gpu_async_snap_cb = snap_exec;
+    if (run_snap && !snap_on)
+        blog("snap=%d ignored: no raw flip callback or no snapshot support in this build", run_snap);
+    snap_queued = snap_drops = snap_syncs = 0;
+    if (&lightrec_defer_max) {
+        lightrec_defer_max = run_defer;
+        lightrec_defer_hot = run_hot;
+    } else if (run_defer)
+        blog("defer=%d ignored: this build has no deferred compiles", run_defer);
+    idle_comp = run_idlecomp;
+    chaos_n = run_chaos > 0 ? (unsigned)run_chaos : 0;
+    chaos_hits = 0;
+    if (&gpu_async_chaos_fn)
+        gpu_async_chaos_fn = chaos_n ? chaos_point : NULL;
+    else if (chaos_n)
+        blog("chaos=%d ignored: no async GPU in this build", run_chaos);
+    split_req = run_split;
+    pcdump_on = run_pcdump;
+    psxout_on = run_psxout;
+    tty_len = 0;
+    if (pcsx_set_psxout)
+        pcsx_set_psxout(run_psxout);
+#ifdef __WIIU__
+    audio_ax_idle = idle_comp < 0 && lightrec_plugin_idle_compile ? bench_idle_compile : NULL;
+#endif
+    if (&gpu_async_flip_mode)
+        gpu_async_flip_mode = run_flip;
+    if (&gpu_dual_unai)
+        gpu_dual_unai = run_unai;
+    else if (run_unai)
+        blog("gpu=unai ignored: this build has one renderer");
+    bp_enable(run_prof);
+#ifdef __WIIU__
+    audio_ax_pace = pace_on;
+#endif
+    if (!run_prof)
+        sampler_on = 0;
+    blog("run %s: gpu=%s prof=%d present=%d pace=%d%s sampler=%d audio=%d flip=%d", labels[i],
+         &gpu_dual_unai ? (run_unai ? "unai" : "peops") : "builtin", bp_enabled(), present_on, pace_on,
+         pace_on && audio_on ? "(audio clock)" : "", sampler_on, audio_on, run_flip);
+    last_is_raw = 0;
+    zhash_ok = zc_flips = zc_fallbacks = shot_ok = 0;
+    raw_rows = NULL;
+    run_game(labels[i], paths[i], frames_for[i]);
+    if (snap_on) {
+        gpulib_sync();
+        blog("snaptotal %s queued=%u taken=%u drops=%u syncs=%u", labels[i], snap_q_total,
+             &gpu_async_snaps ? gpu_async_snaps : 0, snap_drop_total, snap_sync_total);
+    }
+    if (&lightrec_frame_compiles)
+        blog("compiles %s max=%u at_frame=%u frames_over20=%u", labels[i], comp_max, comp_max_frame,
+             comp_frames_over);
+    if (&lightrec_frame_compiles)
+        blog("jitmodel %s worst_ms=%.1f at_frame=%u frames_over4ms=%u total_ms=%.0f", labels[i], model_max_ms,
+             model_max_frame, model_over4, model_sum_ms);
+    model_max_ms = model_sum_ms = 0;
+    model_max_frame = model_over4 = interp_last = 0;
+    comp_max = comp_max_frame = comp_frames_over = 0;
+    if (&lightrec_defer_stats && lightrec_defer_max) {
+        blog("defertotal %s deferred=%u interp=%u hot=%u idle=%u", labels[i], lightrec_defer_stats[0],
+             lightrec_defer_stats[1], lightrec_defer_stats[2], lightrec_defer_stats[3]);
+        memset(lightrec_defer_stats, 0, sizeof(lightrec_defer_stats));
+    }
+    snap_q_total = snap_drop_total = snap_sync_total = 0;
+    if (split_req && &gpu_async_split_stats)
+        blog("splittotal %s hazards=%u barriers=%u a_waits=%u b_waits=%u", labels[i], gpu_async_split_stats[0],
+             gpu_async_split_stats[1], gpu_async_split_stats[2], gpu_async_split_stats[3]);
+    if (&gpu_async_snaps)
+        gpu_async_snaps = 0;
+    if (&gpulib_xfer_batch && gpulib_xfer_batch) {
+        blog("xferbatch %s batched=%u", labels[i], gpulib_xfer_batched);
+        gpulib_xfer_batch = 0;
+    }
+    pl_vout_raw_cb = NULL;
+    if (&gpulib_snap_mode)
+        gpulib_snap_mode = 0;
+    snap_on = 0;
+    present_on = save_present;
+    sampler_on = save_sampler;
+    pace_on = save_pace;
+    n_opts = save_opts;
+    vramdump_on = 0;
+#ifdef __WIIU__
+    if (audio_ready)
+        audio_ax_reset();
+#endif
+    audio_on = save_audio;
+    shots_on = save_shots;
+}
+
+int main(int argc, char **argv)
+{
+    char path[700];
+    int i;
 
 #ifdef __WIIU__
     WHBProcInit();
@@ -1076,47 +1474,8 @@ int main(int argc, char **argv)
     for (i = 0; i < n_opts; i++)
         blog("opt %s=%s", opt_key[i], opt_val[i]);
 
-    f = open_job("list.txt", path, sizeof(path));
-    if (f)
-        blog("job: %s", path);
-    if (!f) {
-        blog("no list file %s", path);
+    if (!read_list())
         goto out;
-    }
-    while (n_games < MAX_GAMES && fgets(buf, sizeof(buf), f)) {
-        char *p1, *p2;
-        strip(buf);
-        if (!buf[0] || buf[0] == '#' || !(p1 = strchr(buf, '|')))
-            continue;
-        *p1++ = 0;
-        frames_for[n_games] = default_frames;
-        input_for[n_games] = 1;
-        extra_for[n_games][0] = 0;
-        if ((p2 = strchr(p1, '|'))) {
-            char *kv = p2 + 1, *tok;
-            *p2 = 0;
-            snprintf(extra_for[n_games], sizeof(extra_for[0]), "%s", kv);
-            for (tok = strtok(kv, ","); tok; tok = strtok(NULL, ",")) {
-                if (!strncmp(tok, "frames=", 7))
-                    frames_for[n_games] = atoi(tok + 7);
-                else if (!strcmp(tok, "input=none"))
-                    input_for[n_games] = 0;
-                else if (!strcmp(tok, "input=mash"))
-                    input_for[n_games] = 1;
-                else if (!strcmp(tok, "input=mash2"))
-                    input_for[n_games] = 2;
-                else if (!strncmp(tok, "input=script:", 13)) {
-                    input_for[n_games] = 3;
-                    snprintf(script_for[n_games], sizeof(script_for[0]), "%s", tok + 13);
-                }
-            }
-        }
-        snprintf(labels[n_games], sizeof(labels[0]), "%s", buf);
-        snprintf(paths[n_games], sizeof(paths[0]), "%s", p1);
-        n_games++;
-    }
-    fclose(f);
-    blog("%d games in list", n_games);
 
     retro_set_environment(environment);
     retro_set_video_refresh(video_refresh);
@@ -1132,353 +1491,25 @@ int main(int argc, char **argv)
     }
 #ifdef __WIIU__
     spinners_start();
-    {
-        int want = present_on || (battery_mode && present_core >= 0), k;	/* battery: GamePad status */
-        for (k = 0; k < n_games; k++)
-            if (strstr(extra_for[k], "present=") && !strstr(extra_for[k], "present=0"))
-                want = 1;
-        if (want) {
-            if (present_core >= 0) {
-                present_ready = present_thread_start(present_core);
-                blog("present: GX2 thread on core %d %s (raw_fmt=0x%x raw_comp=0x%08x)", present_core,
-                     present_ready ? "up" : "FAILED", (unsigned)present_raw_fmt, (unsigned)present_raw_comp);
-                blog("present: GPU copy self-test %s", present_gpu_copy_selftest < 0 ? "not run" :
-                     present_gpu_copy_selftest ? "ok (GPU copy at flip on)" : "FAILED (CPU copy at flip)");
-            } else
-                present_ready = present_init();
-            if (!present_ready)
-                blog("present: GX2 init failed, running headless");
-        }
-        if (!present_ready)
-            present_on = 0;
-        want = audio_on;
-        for (k = 0; k < n_games; k++)
-            if (strstr(extra_for[k], "audio=1"))
-                want = 1;
-        if (want) {
-            audio_ready = audio_ax_init();
-            blog("audio: AX %s (two voices, 8192-sample rings, 44.1 -> 48 kHz)", audio_ready ? "up" : "FAILED");
-        }
-        if (!audio_ready)
-            audio_on = 0;
-    }
+    outputs_start();
 #endif
     {
         int first = 0, last = n_games;	/* entries this launch runs: [first, last) */
-        if (battery_mode && n_games > 0) {
-            /* the state file holds the next entry; it's advanced BEFORE the run, so a run that crashes or hangs
-             * is skipped on the next launch. A START without an END in progress.txt is reported as a CRASH. */
-            char st[700], lastline[200] = "", l2[200];
-            FILE *sf;
-            int next = 0;
-            snprintf(st, sizeof(st), "%s/battery-next.txt", bench_dir);
-            if ((sf = fopen(st, "r"))) {
-                if (fscanf(sf, "%d", &next) != 1)
-                    next = 0;
-                fclose(sf);
-            }
-            snprintf(st, sizeof(st), "%s/progress.txt", bench_dir);
-            if ((sf = fopen(st, "r"))) {
-                while (fgets(l2, sizeof(l2), sf))
-                    if (l2[0] != '\n')
-                        snprintf(lastline, sizeof(lastline), "%s", l2);
-                fclose(sf);
-                strip(lastline);
-                if (!strncmp(lastline, "START ", 6)) {
-                    char crash[300];
-                    snprintf(crash, sizeof(crash), "RESULT %s status=CRASH (no END: crashed or hung, skipped)", lastline + 6);
-                    blog("%s", crash);
-                    append_line("results.txt", crash);
-                    snprintf(crash, sizeof(crash), "END %s CRASH", lastline + 6);
-                    append_line("progress.txt", crash);
-                }
-            }
-            if (next < 0 || next >= n_games)
-                next = 0;	/* wrap: a finished battery starts over */
-            first = next;
-            last = next + 1;
-            snprintf(st, sizeof(st), "%s/battery-next.txt", bench_dir);
-            if ((sf = fopen(st, "w"))) {
-                fprintf(sf, "%d\n", last);
-                fclose(sf);
-            }
-            snprintf(st, sizeof(st), "%s/battery-norelaunch", bench_dir);
-            battery_relaunch = last < n_games;
-            if (battery_relaunch && (sf = fopen(st, "r"))) {
-                fclose(sf);
-                battery_relaunch = 0;	/* the Cemu harness launches each run itself */
-                blog("[battery] battery-norelaunch: back to the menu after this run");
-            }
-            blog("[battery] run %d/%d: %s", first + 1, n_games, labels[first]);
-            battery_run = first;
-            battery_n = n_games;
+        if (battery_mode && n_games > 0)
+            battery_pick(&first, &last);
+        for (i = first; i < last; i++) {
+#ifdef __WIIU__
+            if (!WHBProcIsRunning())
+                break;
+#endif
+            input_mode = input_for[i];
+            if (input_mode == 3 && load_script(script_for[i]))
+                input_mode = 1;
+            run_entry(i);
         }
-    for (i = first; i < last; i++) {
-#ifdef __WIIU__
-        if (!WHBProcIsRunning())
-            break;
-#endif
-        input_mode = input_for[i];
-        if (input_mode == 3 && load_script(script_for[i]))
-            input_mode = 1;
-        {
-            /* per-game overrides from list.txt: present=, sampler=, pace=, opt.<key>=<value> */
-            int save_present = present_on, save_sampler = sampler_on, save_pace = pace_on, save_opts = n_opts, save_audio = audio_on, save_shots = shots_on;
-            int run_prof = prof_default, run_unai = 0, run_flip = 0, run_zcs = 1, run_zcheck = 0;
-            int run_snap = 0, run_hostraw = 0;
-            int run_gpucopy = 1, run_xferbatch = 0;
-            int run_split = 0;
-            int run_pcdump = 0;
-            int run_psxout = 0;
-            int run_defer = 0, run_hot = 128, run_idlecomp = 0;
-            int run_chaos = 0;
-            char kv[200], *tok;
-            snprintf(kv, sizeof(kv), "%s", extra_for[i]);
-            stall_test = 0;
-#ifdef __WIIU__
-            crash_test = 0;
-            crash_handler = 1;
-            hb_on = 1;
-            bc_mode = 1;
-            wd_core = 2;
-            io_core = -1;
-            io_size = 2352;
-            io_gap_us = io_solo = 0;
-            io_prio = -1;
-            fs_trace = 0;
-            wiiu_fsraw_on = 0;	/* bench: off unless the run says fsraw=1 */
-            if (&pcsxr_wiiu_cd_bufsize)
-                pcsxr_wiiu_cd_bufsize = 128 * 1024;
-            if (&pcsxr_wiiu_cd_preload)
-                pcsxr_wiiu_cd_preload = 0;
-            if (&pcsxr_wiiu_cdr_core)
-                pcsxr_wiiu_cdr_core = 0;
-#endif
-            for (tok = strtok(kv, ","); tok; tok = strtok(NULL, ",")) {
-                char *eq = strchr(tok, '=');
-                if (!eq) {
-                    blog("list key %s ignored (unknown) for %s", tok, labels[i]);
-                    continue;
-                }
-                *eq++ = 0;
-                if (!strcmp(tok, "present"))
-                    present_on = present_ready ? atoi(eq) : 0;
-                else if (!strcmp(tok, "sampler"))
-                    sampler_on = atoi(eq);
-                else if (!strcmp(tok, "pace"))
-                    pace_on = atoi(eq);
-                else if (!strcmp(tok, "prof"))
-                    run_prof = atoi(eq);
-                else if (!strcmp(tok, "audio"))
-                    audio_on = audio_ready ? atoi(eq) : 0;
-                else if (!strcmp(tok, "gpu"))
-                    run_unai = !strcmp(eq, "unai");
-                else if (!strcmp(tok, "flip")) {
-                    run_flip = atoi(eq);
-                    if (run_flip != 0 && run_flip != 3) {
-                        blog("flip=%d unsupported (0 or 3), using 0", run_flip);
-                        run_flip = 0;
-                    }
-                }
-                else if (!strcmp(tok, "zcs"))
-                    run_zcs = atoi(eq);
-                else if (!strcmp(tok, "shots"))
-                    shots_on = atoi(eq);	/* per run: screenshots write to the card (through Aroma) */
-                else if (!strcmp(tok, "zcheck"))
-                    run_zcheck = atoi(eq);
-                else if (!strcmp(tok, "defer"))
-                    run_defer = atoi(eq);
-                else if (!strcmp(tok, "hot"))
-                    run_hot = atoi(eq);
-                else if (!strcmp(tok, "idlecomp"))
-                    run_idlecomp = atoi(eq);
-                else if (!strcmp(tok, "gpucopy"))
-                    run_gpucopy = atoi(eq);
-                else if (!strcmp(tok, "xferbatch"))
-                    run_xferbatch = atoi(eq);
-                else if (!strcmp(tok, "chaos"))
-                    run_chaos = atoi(eq);
-                else if (!strcmp(tok, "stalltest"))
-                    stall_test = atoi(eq);
-#ifdef __WIIU__
-                else if (!strcmp(tok, "crashtest"))
-                    crash_test = atoi(eq);
-                else if (!strcmp(tok, "crash"))
-                    crash_handler = atoi(eq);
-                else if (!strcmp(tok, "hb"))
-                    hb_on = atoi(eq);
-                else if (!strcmp(tok, "bc"))
-                    bc_mode = atoi(eq);
-                else if (!strcmp(tok, "iostress"))
-                    io_core = atoi(eq);
-                else if (!strcmp(tok, "iosize"))
-                    io_size = atoi(eq);
-                else if (!strcmp(tok, "iogap"))
-                    io_gap_us = atoi(eq);
-                else if (!strcmp(tok, "iosolo"))
-                    io_solo = atoi(eq);
-                else if (!strcmp(tok, "cdbuf") && &pcsxr_wiiu_cd_bufsize)
-                    pcsxr_wiiu_cd_bufsize = atoi(eq);
-                else if (!strcmp(tok, "cdpreload") && &pcsxr_wiiu_cd_preload)
-                    pcsxr_wiiu_cd_preload = atoi(eq);
-                else if (!strcmp(tok, "fsraw"))
-                    wiiu_fsraw_on = atoi(eq);
-                else if (!strcmp(tok, "fstrace"))
-                    fs_trace = atoi(eq);
-                else if (!strcmp(tok, "ioprio"))
-                    io_prio = atoi(eq);
-                else if (!strcmp(tok, "wdcore"))
-                    wd_core = atoi(eq);
-                else if (!strcmp(tok, "cdcore")) {
-                    if (&pcsxr_wiiu_cdr_core)
-                        pcsxr_wiiu_cdr_core = atoi(eq);
-                    else
-                        blog("cdcore ignored: no Wii U CD-ROM thread in this build");
-                }
-#endif
-                else if (!strcmp(tok, "pcdump"))
-                    run_pcdump = atoi(eq);
-                else if (!strcmp(tok, "psxout"))
-                    run_psxout = atoi(eq);
-                else if (!strcmp(tok, "split"))
-                    run_split = atoi(eq);
-                else if (!strcmp(tok, "snap"))
-                    run_snap = atoi(eq);
-                else if (!strcmp(tok, "hostraw"))
-                    run_hostraw = atoi(eq);
-                else if (!strcmp(tok, "vramdump"))
-                    vramdump_on = atoi(eq);
-                else if (!strncmp(tok, "opt.", 4)) {
-                    set_opt(tok + 4, eq);
-                    blog("opt %s=%s (for %s)", tok + 4, eq, labels[i]);
-                }
-                else if (!strcmp(tok, "frames") || !strcmp(tok, "input"))
-                    ;	/* read with the list */
-#ifndef __WIIU__
-                else if (wiiu_only_key(tok))
-                    ;
-#endif
-                else
-                    blog("list key %s ignored (unknown) for %s", tok, labels[i]);
-            }
-#ifdef __WIIU__
-            pl_vout_raw_cb = present_on >= 2 && present_thread_active() ? bench_raw_vout : NULL;
-            present_zc_single = run_zcs;
-            present_zc_single_copies = 0;
-            present_zcheck = run_zcheck;
-            present_zcheck_draws = present_zcheck_changed = 0;
-            present_gpu_copy = run_gpucopy && present_gpu_copy_selftest != 0;
-            present_gpu_copies = present_gpu_copy_fallbacks = 0;
-            present_gpu_copy_ticks(1);
-            (void)run_hostraw;
-#else
-            (void)run_zcs;
-            (void)run_zcheck;
-            (void)run_gpucopy;
-            pl_vout_raw_cb = run_hostraw || run_snap ? bench_raw_vout : NULL;
-#endif
-            if (&gpulib_xfer_batch) {	/* piecewise CPU-to-VRAM transfers gathered into one upload (gpu.c) */
-                gpulib_xfer_batch = run_xferbatch;
-                gpulib_xfer_batched = 0;
-            }
-            /* snapshot flips only when the frontend takes every flip itself (else gpulib would read VRAM unsynced) */
-            snap_on = run_snap && pl_vout_raw_cb && &gpulib_snap_mode && &gpu_async_snap_cb && gpulib_queue_snap;
-            if (&gpulib_snap_mode)
-                gpulib_snap_mode = snap_on;
-            if (&gpu_async_snap_cb)
-                gpu_async_snap_cb = snap_exec;
-            if (run_snap && !snap_on)
-                blog("snap=%d ignored: no raw flip callback or no snapshot support in this build", run_snap);
-            snap_queued = snap_drops = snap_syncs = 0;
-            if (&lightrec_defer_max) {
-                lightrec_defer_max = run_defer;
-                lightrec_defer_hot = run_hot;
-            } else if (run_defer)
-                blog("defer=%d ignored: this build has no deferred compiles", run_defer);
-            idle_comp = run_idlecomp;
-            chaos_n = run_chaos > 0 ? (unsigned)run_chaos : 0;
-            chaos_hits = 0;
-            if (&gpu_async_chaos_fn)
-                gpu_async_chaos_fn = chaos_n ? chaos_point : NULL;
-            else if (chaos_n)
-                blog("chaos=%d ignored: no async GPU in this build", run_chaos);
-            split_req = run_split;
-            pcdump_on = run_pcdump;
-            psxout_on = run_psxout;
-            tty_len = 0;
-            if (pcsx_set_psxout)
-                pcsx_set_psxout(run_psxout);
-#ifdef __WIIU__
-            audio_ax_idle = idle_comp < 0 && lightrec_plugin_idle_compile ? bench_idle_compile : NULL;
-#endif
-            if (&gpu_async_flip_mode)
-                gpu_async_flip_mode = run_flip;
-            if (&gpu_dual_unai)
-                gpu_dual_unai = run_unai;
-            else if (run_unai)
-                blog("gpu=unai ignored: this build has one renderer");
-            bp_enable(run_prof);
-#ifdef __WIIU__
-            audio_ax_pace = pace_on;
-#endif
-            if (!run_prof)
-                sampler_on = 0;
-            blog("run %s: gpu=%s prof=%d present=%d pace=%d%s sampler=%d audio=%d flip=%d", labels[i],
-                 &gpu_dual_unai ? (run_unai ? "unai" : "peops") : "builtin", bp_enabled(), present_on, pace_on,
-                 pace_on && audio_on ? "(audio clock)" : "", sampler_on, audio_on, run_flip);
-            last_is_raw = 0;
-            zhash_ok = zc_flips = zc_fallbacks = shot_ok = 0;
-            raw_rows = NULL;
-            run_game(labels[i], paths[i], frames_for[i]);
-            if (snap_on) {
-                gpulib_sync();
-                blog("snaptotal %s queued=%u taken=%u drops=%u syncs=%u", labels[i], snap_q_total,
-                     &gpu_async_snaps ? gpu_async_snaps : 0, snap_drop_total, snap_sync_total);
-            }
-            if (&lightrec_frame_compiles)
-                blog("compiles %s max=%u at_frame=%u frames_over20=%u", labels[i], comp_max, comp_max_frame,
-                     comp_frames_over);
-            if (&lightrec_frame_compiles)
-                blog("jitmodel %s worst_ms=%.1f at_frame=%u frames_over4ms=%u total_ms=%.0f", labels[i], model_max_ms,
-                     model_max_frame, model_over4, model_sum_ms);
-            model_max_ms = model_sum_ms = 0;
-            model_max_frame = model_over4 = interp_last = 0;
-            comp_max = comp_max_frame = comp_frames_over = 0;
-            if (&lightrec_defer_stats && lightrec_defer_max) {
-                blog("defertotal %s deferred=%u interp=%u hot=%u idle=%u", labels[i], lightrec_defer_stats[0],
-                     lightrec_defer_stats[1], lightrec_defer_stats[2], lightrec_defer_stats[3]);
-                memset(lightrec_defer_stats, 0, sizeof(lightrec_defer_stats));
-            }
-            snap_q_total = snap_drop_total = snap_sync_total = 0;
-            if (split_req && &gpu_async_split_stats)
-                blog("splittotal %s hazards=%u barriers=%u a_waits=%u b_waits=%u", labels[i], gpu_async_split_stats[0],
-                     gpu_async_split_stats[1], gpu_async_split_stats[2], gpu_async_split_stats[3]);
-            if (&gpu_async_snaps)
-                gpu_async_snaps = 0;
-            if (&gpulib_xfer_batch && gpulib_xfer_batch) {
-                blog("xferbatch %s batched=%u", labels[i], gpulib_xfer_batched);
-                gpulib_xfer_batch = 0;
-            }
-            pl_vout_raw_cb = NULL;
-            if (&gpulib_snap_mode)
-                gpulib_snap_mode = 0;
-            snap_on = 0;
-            present_on = save_present;
-            sampler_on = save_sampler;
-            pace_on = save_pace;
-            n_opts = save_opts;
-            vramdump_on = 0;
-#ifdef __WIIU__
-            if (audio_ready)
-                audio_ax_reset();
-#endif
-            audio_on = save_audio;
-            shots_on = save_shots;
-        }
-    }
-    blog("BENCH_DONE ran=%d", i - first);
-    if (battery_mode && !battery_relaunch && last >= n_games)
-        blog("[battery] BATTERY_DONE runs=%d", n_games);
+        blog("BENCH_DONE ran=%d", i - first);
+        if (battery_mode && !battery_relaunch && last >= n_games)
+            blog("[battery] BATTERY_DONE runs=%d", n_games);
     }
     retro_deinit();
 
