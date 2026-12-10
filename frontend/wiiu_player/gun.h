@@ -34,10 +34,12 @@ void gun_feed_remote_gone(unsigned ch);				/* no bare Remote on the channel now 
 void gun_feed_touch(const VPADStatus *vs);
 void gun_feed_gamepad(uint32_t vpad_hold);	/* GamePad buttons (touch gun buttons, + Start), real or scripted */
 void gun_feed_pad_start(int plus);		/* + held on another pad (Pro, Classic): Start for gun 1 */
-/* tests (test_input): a Remote on channel ch pointing at x, y (854 x 480 screen pixels) with WPAD buttons held; a
- * GamePad touch at x, y */
+#ifdef WIIU_DIAG
+/* tests (test_input, diag builds): a Remote on channel ch pointing at x, y (854 x 480 screen pixels) with WPAD
+ * buttons held; a GamePad touch at x, y */
 void gun_feed_script_remote(unsigned ch, int x, int y, uint32_t wpad_buttons);
 void gun_feed_script_touch(int x, int y);
+#endif
 void gun_end(void);
 
 /* the core's RETRO_DEVICE_LIGHTGUN queries */

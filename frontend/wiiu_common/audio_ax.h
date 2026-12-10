@@ -9,6 +9,10 @@ int audio_ax_init(void);
 void audio_ax_shutdown(void);
 void audio_ax_reset(void);
 void audio_ax_push(const int16_t *data, size_t frames);
-int audio_ax_stats(char *out, int size);
-extern volatile uint32_t audio_ax_waited_ms;	/* ms slept for pacing so far (1 ms steps) */
+#ifdef WIIU_DIAG
+int audio_ax_stats(char *out, int size);	/* the stats line (diag builds) */
+#endif
+#ifdef WIIU_DIAG
+extern volatile uint32_t audio_ax_waited_ms;	/* bench: ms slept for pacing so far (1 ms steps) */
+#endif
 #endif

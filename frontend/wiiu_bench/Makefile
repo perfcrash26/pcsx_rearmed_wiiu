@@ -1,7 +1,9 @@
 # pcsx_bench, see bench.c. Shared Wii U parts are in ../wiiu_common (built by its common.mk).
 #   make wiiu   CORE_A=<core .a> OUT=<name>   -> <name>.rpx/.elf   (wut, the bench)
 #   make linux  CORE_A=<core .a> OUT=<name>   -> <name>            (host reference, core built STATIC_LINKING=1)
+# The bench exists only in diag builds: build the core and this with WIIU_DIAG=1.
 OUT      ?= pcsx_bench
+WIIU_DIAG ?= 1
 include ../wiiu_common/common.mk
 BENCH_SRC := bench.c bench_stats.c bench_diag.c bench_io.c
 BENCH_O  := $(BENCH_SRC:.c=.o)

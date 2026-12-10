@@ -728,7 +728,22 @@ static void launcher_build(void)
 	qsort(launcher_order, launcher_n, sizeof(launcher_order[0]), cmp_launcher);
 }
 
-int menu_launcher(int autostart, const char *autostart_name)
+#ifdef WIIU_DIAG
+int menu_autostart(int n, const char *name)
+{
+	int i;
+	launcher_build();
+	if (n > 0 && n <= launcher_n)
+		return launcher_order[n - 1];
+	if (name && name[0])
+		for (i = 0; i < launcher_n; i++)
+			if (strstr(launcher_names[launcher_order[i]], name))
+				return launcher_order[i];
+	return -1;
+}
+#endif
+
+int menu_launcher(void)
 {
 	static ui_item items[MAX_GAMES + 2];
 	ui_menu m;
@@ -736,12 +751,6 @@ int menu_launcher(int autostart, const char *autostart_name)
 	FILE *f;
 	int i, chosen = -1;
 	launcher_build();
-	if (autostart > 0 && autostart <= launcher_n)
-		return launcher_order[autostart - 1];
-	if (autostart_name && autostart_name[0])
-		for (i = 0; i < launcher_n; i++)
-			if (strstr(launcher_names[launcher_order[i]], autostart_name))
-				return launcher_order[i];
 	memset(&m, 0, sizeof(m));
 	m.title = "PCSX ReARMed for Wii U";
 	m.items = items;
@@ -772,7 +781,7 @@ int menu_launcher(int autostart, const char *autostart_name)
 		items[1].kind = UI_ITEM_INFO;
 		m.n = 2;
 	}
-	snprintf(sub, sizeof(sub), "%d game%s   build %s", launcher_n, launcher_n == 1 ? "" : "s", BENCH_BUILD);
+	snprintf(sub, sizeof(sub), "%d game%s   version %s", launcher_n, launcher_n == 1 ? "" : "s", PLAYER_VERSION);
 	m.subtitle = sub;
 	ui_input_reset(player_poll_ui());
 	while (chosen < 0) {

@@ -39,7 +39,9 @@ static volatile uint32_t speed_n, consumed;
 static volatile int output_stalled;
 /* since the last audio_ax_stats() */
 static volatile uint32_t st_underruns, st_drops, st_waits_ms, st_stalls, st_qmin = RING, st_qmax;
-volatile uint32_t audio_ax_waited_ms;	/* pacing waits so far, never reset (per-frame differences) */
+#ifdef WIIU_DIAG
+volatile uint32_t audio_ax_waited_ms;	/* bench: pacing waits so far, never reset (per-frame differences) */
+#endif
 static uint32_t st_peak;
 
 static inline uint32_t queued(void) { return (write_pos - play_pos) & (RING - 1); }
@@ -206,7 +208,9 @@ static void write_block(void)
 			}
 			OSSleepTicks(OSMillisecondsToTicks(1));
 			st_waits_ms++;
+#ifdef WIIU_DIAG
 			audio_ax_waited_ms++;
+#endif
 		}
 		if (queued() + BLOCK > MAX_QUEUED) {
 			st_drops++;
@@ -245,7 +249,9 @@ void audio_ax_push(const int16_t *data, size_t frames)
 	}
 }
 
-/* " aud q=N qmin= qmax= underruns= drops= wait_ms= stalls= speed=% peak=" for the stats line, then reset */
+#ifdef WIIU_DIAG
+/* diag builds: " aud q=N qmin= qmax= underruns= drops= wait_ms= stalls= speed=% peak=" for the stats line, then
+ * reset */
 int audio_ax_stats(char *out, int size)
 {
 	uint32_t n = speed_n;
@@ -262,3 +268,4 @@ int audio_ax_stats(char *out, int size)
 	speed_n = 0;
 	return len;
 }
+#endif

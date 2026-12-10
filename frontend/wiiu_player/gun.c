@@ -65,10 +65,18 @@ static char serial[16];
 static const unsigned *pads;
 
 static struct {
-	int connected, scripted, valid;	/* scripted: a test Remote, stays connected for the run */
+	int connected, valid;
 	float x, y;
 	uint32_t hold;			/* WPAD_BUTTON_* (Nunchuk Z / C included) */
+#ifdef WIIU_DIAG
+	int scripted;			/* a test Remote (test_input), stays connected for the run */
+#endif
 } rem[4];
+#ifdef WIIU_DIAG
+#define SCRIPTED(ch_) rem[ch_].scripted
+#else
+#define SCRIPTED(ch_) 0
+#endif
 static struct {
 	int down, shot_left, reload_left;
 	int used;			/* touched since the game started */
@@ -207,7 +215,7 @@ void gun_stop(void)
 	for (i = 0; i < GUN_PORTS; i++)
 		present_cursor(i, 0, 0, 0);
 	for (i = 0; i < 4; i++)
-		if (type && rem[i].connected && !rem[i].scripted) {
+		if (type && rem[i].connected && !SCRIPTED(i)) {
 			set_led(i, 1 << i);
 			KPADDisableDPD((KPADChan)i);
 		}
@@ -241,7 +249,7 @@ void gun_feed_remote(unsigned ch, const KPADStatus *ks)
 {
 	static int pointer_logs;
 	int valid = ks->posValid > 0;
-	if (ch >= 4 || rem[ch].scripted)
+	if (ch >= 4 || SCRIPTED(ch))
 		return;
 	if (!rem[ch].connected && type)
 		KPADEnableDPD((KPADChan)ch);	/* the IR camera, for a Remote that connected after the game started */
@@ -261,10 +269,11 @@ void gun_feed_remote(unsigned ch, const KPADStatus *ks)
 
 void gun_feed_remote_gone(unsigned ch)
 {
-	if (ch < 4 && !rem[ch].scripted)
+	if (ch < 4 && !SCRIPTED(ch))
 		memset(&rem[ch], 0, sizeof(rem[ch]));
 }
 
+#ifdef WIIU_DIAG
 void gun_feed_script_remote(unsigned ch, int x, int y, uint32_t wpad_buttons)
 {
 	if (ch >= 4)
@@ -273,6 +282,7 @@ void gun_feed_script_remote(unsigned ch, int x, int y, uint32_t wpad_buttons)
 	screen_to_pic(x, y, &rem[ch].x, &rem[ch].y);
 	rem[ch].hold = wpad_buttons;
 }
+#endif
 
 void gun_feed_touch(const VPADStatus *vs)
 {
@@ -286,11 +296,13 @@ void gun_feed_touch(const VPADStatus *vs)
 	screen_to_pic(c.x, c.y, &touch.x, &touch.y);
 }
 
+#ifdef WIIU_DIAG
 void gun_feed_script_touch(int x, int y)
 {
 	touch.down = touch.used = 1;
 	screen_to_pic(x, y, &touch.x, &touch.y);
 }
+#endif
 
 void gun_feed_gamepad(uint32_t vpad_hold)
 {
@@ -377,7 +389,7 @@ void gun_end(void)
 		present_osd(t);
 		plog("gun: gun 1 = %s, gun 2 = %s%s", a, b, set_swap ? " (swapped)" : "");
 		for (ch = 0; ch < 4; ch++)
-			if (rem[ch].connected && !rem[ch].scripted)
+			if (rem[ch].connected && !SCRIPTED(ch))
 				set_led(ch, order[0] == ch ? WPAD_LED_ONE : order[1] == ch ? WPAD_LED_TWO : 1 << ch);
 		/* Remote + touch: the GamePad is in the touch player's hands, the Remote aims at the TV */
 		touch_with_remote = touch_gun >= 0 && n == GUN_PORTS;

@@ -8,10 +8,9 @@
  * The core gets every option's default the way RetroArch passes them (SET_CORE_OPTIONS_V2: the labels, help and
  * categories also feed the settings pages). Launcher, HOME menu and settings: player_menu.c on the GX2 overlay (ui/).
  *
- * Files: sd:/wiiu/pcsx/ games/ (cue/chd/pbp/iso/exe/m3u/ccd, one level of subfolders; also sd:/wiiu/pcsx_bench/games),
- * saves/ (memory cards per game serial, save states), system/ (BIOS: scph*.bin, optional; HLE otherwise),
- * settings.txt and gamecfg/<game>.txt (written by the settings pages), config.txt, last.txt. A wuhb can bundle
- * fs:/vol/content/player-defaults.txt (read before config.txt).
+ * Files: sd:/wiiu/pcsx/ games/ (cue/chd/pbp/iso/exe/m3u/ccd, one level of subfolders), saves/ (memory cards per
+ * game serial, save states), system/ (BIOS: scph*.bin, optional; HLE otherwise), settings.txt and gamecfg/<game>.txt
+ * (written by the settings pages), config.txt, last.txt.
  * Controls: positions as on a PS1 pad (B Cross, A Circle, Y Square, X Triangle), L/R L1/R1, ZL/ZR L2/R2,
  * + Start, - Select, sticks and stick clicks. GamePad, Pro and Classic Controllers (players 1-4, see the input
  * section). HOME: the menu (resume, save / load state slots 1-4, disc, settings for this game / all games, reset,
@@ -34,8 +33,12 @@
  *   is a touch gun next to a Remote); see gun.c. A Wii Remote
  *   without a Pro or Classic Controller is never a pad: a light gun in gun games, and it works the menus (D-pad,
  *   A, B, HOME).
- * tests: autostart=<n> (launcher index, 1-based), autostart_name=<text> (first game whose name contains it),
- *   test_input=<file> (scripted buttons and "shot" points, one tick per frame / menu step; see read_pads),
+ *
+ * Diag builds (WIIU_DIAG=1, "Exp# diag"; everything below is compiled out of the plain "Exp#" build): the log also
+ * goes out over UDP, a wuhb can bundle fs:/vol/content/player-defaults.txt (read before config.txt), games are also
+ * scanned in sd:/wiiu/pcsx_bench/games, and config.txt takes test keys:
+ *   autostart=<n> (launcher index, 1-based), autostart_name=<text> (first game whose name contains it),
+ *   test_input=<file> (scripted buttons and "shot" points, one tick per frame / menu step; see script_feed),
  *   exit_frames=<n> (then quit; logs CEMU_RUN_DONE), test_save=<frame> / test_load=<frame> (save / load a state),
  *   test_hold=<n> (stop at frame n, show it with each filter for test_filter_ms, default 4000, logging
  *   "FILTER <k> <name>"; then quit), test_toggle=<n> (at frame n, step the filter and toggle dithering as the
@@ -62,7 +65,9 @@
 #include <vpad/input.h>
 #include <whb/log.h>
 #include <whb/log_cafe.h>
+#ifdef WIIU_DIAG
 #include <whb/log_udp.h>
+#endif
 #include <whb/proc.h>
 #include "present_gx2.h"
 #include "audio_ax.h"
@@ -72,12 +77,14 @@
 
 extern char CdromId[10];	/* the core's disc serial (libpcsxcore/misc.c), set by retro_load_game */
 
-#ifndef BENCH_BUILD
-#define BENCH_BUILD "dev"
+#ifndef PLAYER_VERSION
+#define PLAYER_VERSION "dev"
 #endif
+#ifdef WIIU_DIAG
 #define TEST_GAMES "fs:/vol/external01/wiiu/pcsx_bench/games"
+#endif
 
-/* ---- log: UDP + Cafe, tagged like the bench so the shared log can be filtered ---- */
+/* ---- log: the Cafe log (OSReport); diag builds also send it over UDP, tagged like the bench ---- */
 static OSTime t_start;
 void plog(const char *fmt, ...)
 {
@@ -91,7 +98,7 @@ void plog(const char *fmt, ...)
 	WHBLogPrint(buf);
 }
 
-/* the logger symbol pcsx_prof.c and fsraw_wiiu.c call */
+/* the logger symbol fsraw_wiiu.c (and in diag builds pcsx_prof.c) calls */
 void blog(const char *fmt, ...)
 {
 	char buf[600];
@@ -234,12 +241,15 @@ static int cfg_split;	/* split=1: unai over two GPU threads (cores 2 and 0) */
 /* zc=1: zero-copy (GX2 samples live VRAM). Default 0, copy at flip: a game can draw into the displayed area after
  * the flip, which zero-copy shows as stray lines over the picture */
 static int cfg_zc;
-static int cfg_defer = 5, cfg_snap = -1, cfg_flip = 3, cfg_autostart = 0, cfg_exit_frames = 0;
+static int cfg_defer = 5, cfg_snap = -1, cfg_flip = 3;
 int cfg_unai = 1;
 int game_loaded;
-static char cfg_test_input[300], cfg_autostart_name[100];	/* test_input=<file>: scripted buttons and screenshots, see read_pads */
+#ifdef WIIU_DIAG	/* test keys (diag builds), see the header */
+static int cfg_autostart = 0, cfg_exit_frames = 0;
+static char cfg_test_input[300], cfg_autostart_name[100];	/* test_input=<file>: scripted buttons and screenshots, see script_feed */
 static int cfg_test_save = 0, cfg_test_load = 0;	/* test: save a state at frame N, load it at frame M */
 static int cfg_test_hold = 0, cfg_test_filter_ms = 4000, cfg_test_toggle = 0, cfg_test_rumble = 0;
+#endif
 static char cfg_overrides[MAX_OPTS][2][64];
 static int n_overrides;
 
@@ -310,14 +320,15 @@ static void read_config_file(const char *path)
 			cfg_padmap = !strcmp(eq, "separate");
 		else if (!strcmp(buf, "rumble"))
 			cfg_rumble = atoi(eq) || !strcmp(eq, "on");
+		else if (!strcmp(buf, "filter"))
+			present_filter = present_filter_parse(eq);
+#ifdef WIIU_DIAG
 		else if (!strcmp(buf, "autostart"))
 			cfg_autostart = atoi(eq);
 		else if (!strcmp(buf, "exit_frames"))
 			cfg_exit_frames = atoi(eq);
 		else if (!strcmp(buf, "test_save"))
 			cfg_test_save = atoi(eq);
-		else if (!strcmp(buf, "filter"))
-			present_filter = present_filter_parse(eq);
 		else if (!strcmp(buf, "test_hold"))
 			cfg_test_hold = atoi(eq);
 		else if (!strcmp(buf, "test_filter_ms"))
@@ -332,6 +343,7 @@ static void read_config_file(const char *path)
 			snprintf(cfg_autostart_name, sizeof(cfg_autostart_name), "%s", eq);
 		else if (!strcmp(buf, "test_input"))
 			snprintf(cfg_test_input, sizeof(cfg_test_input), "%s", eq);
+#endif
 		else if (gun_setting(buf, eq))
 			;
 		else if (!strncmp(buf, "opt.", 4) && n_overrides < MAX_OPTS) {
@@ -343,10 +355,12 @@ static void read_config_file(const char *path)
 	fclose(f);
 }
 
-/* the app's own defaults (a wuhb can bundle them), then the card's config.txt */
+/* the card's config.txt; diag builds first read the defaults a diag wuhb can bundle */
 static void read_config(void)
 {
+#ifdef WIIU_DIAG
 	read_config_file("fs:/vol/content/player-defaults.txt");
+#endif
 	read_config_file(HOME_DIR "/config.txt");
 }
 
@@ -569,7 +583,8 @@ static int16_t axis(float v)
 static int quit_hold;	/* frames - and + have been held together */
 static uint32_t vpad_hold_raw;	/* every controller's buttons as GamePad bits: combos and menus */
 
-/* test_input=<file>: a button script for Cemu tests, one tick per read_pads (in game and in the menus):
+#ifdef WIIU_DIAG
+/* test_input=<file> (diag builds): a button script for Cemu tests, one tick per read_pads (in game and in the menus):
  *   <tick> <ticks held> <button>[+<button>...]   (a b x y up down left right l r zl zr plus minus home; GamePad,
  *                                                 or p2.<button> .. p4.<button> for players 2-4)
  *   <tick> shot <name>                           (logs "SHOT <name>": the test driver takes a screenshot)
@@ -685,6 +700,11 @@ static void script_guns(uint32_t t)
 		}
 }
 
+static void script_feed(void);
+#else
+#define script_feed() do { } while (0)
+#endif
+
 /* GamePad-style bits and sticks into a player's state */
 static void add_player(unsigned p, uint32_t bits, float lx, float ly, float rx, float ry)
 {
@@ -712,6 +732,28 @@ static unsigned channel_player(unsigned ch)
 
 static int chan_type[4] = { -1, -1, -1, -1 };	/* last seen extension, for the log */
 
+#ifdef WIIU_DIAG
+/* read_pads: this tick's scripted buttons on top of the real ones, and the scripted guns */
+static void script_feed(void)
+{
+	unsigned p;
+	if (n_script) {
+		for (p = 0; p < PLAYERS; p++) {
+			uint32_t s = script_bits(input_tick, p);
+			if (p == 0)
+				vpad_hold_raw |= s;
+			add_player(p, s, 0, 0, 0, 0);
+			if (p == 0)
+				gun_feed_gamepad(s);
+			else
+				gun_feed_pad_start(!!(s & VPAD_BUTTON_PLUS));
+		}
+		script_guns(input_tick);
+	}
+	input_tick++;
+}
+#endif
+
 static void read_pads(void)
 {
 	/* the last sample of each controller stands until a new one comes or it disconnects: a read can find no new
@@ -723,7 +765,7 @@ static void read_pads(void)
 	static int ks_ok[4];
 	VPADStatus fresh;
 	VPADReadError ve;
-	unsigned ch, p;
+	unsigned ch;
 	memset(pad_bits_p, 0, sizeof(pad_bits_p));
 	memset(pad_axis_p, 0, sizeof(pad_axis_p));
 	vpad_hold_raw = 0;
@@ -790,28 +832,15 @@ static void read_pads(void)
 			chan_type[ch] = type;
 		}
 	}
-	if (n_script) {
-		for (p = 0; p < PLAYERS; p++) {
-			uint32_t s = script_bits(input_tick, p);
-			if (p == 0)
-				vpad_hold_raw |= s;
-			add_player(p, s, 0, 0, 0, 0);
-			if (p == 0)
-				gun_feed_gamepad(s);
-			else
-				gun_feed_pad_start(!!(s & VPAD_BUTTON_PLUS));
-		}
-		script_guns(input_tick);
-	}
+	script_feed();
 	gun_end();
-	input_tick++;
 	if ((vpad_hold_raw & (VPAD_BUTTON_MINUS | VPAD_BUTTON_PLUS)) == (VPAD_BUTTON_MINUS | VPAD_BUTTON_PLUS))
 		quit_hold++;
 	else
 		quit_hold = 0;
 }
 
-/* the menus' buttons: every controller (+ script), the left sticks as the d-pad */
+/* the menus' buttons: every controller (+ the test script in diag builds), the left sticks as the d-pad */
 uint32_t player_poll_ui(void)
 {
 	static const struct { uint32_t vpad, ui; } m[] = {
@@ -964,7 +993,9 @@ static void exit_handler(void)
 		return;
 	clean_exit = 1;
 	plog("EXIT: the core called exit(), returning to the menu");
+#ifdef WIIU_DIAG
 	plog("CEMU_RUN_DONE");
+#endif
 	SYSLaunchMenu();
 	while (WHBProcIsRunning())
 		OSSleepTicks(OSMillisecondsToTicks(100));
@@ -1043,19 +1074,47 @@ int state_load_slot(int slot)
 	return 1;
 }
 
+#ifdef WIIU_DIAG
+/* diag builds: a "play" line every 10 s (frames, fps, the audio queue) */
+static OSTime t_win;
+static uint32_t win_frames;
+static void play_stats_reset(void)
+{
+	t_win = OSGetSystemTime();
+	win_frames = 0;
+}
+
+static void play_stats_frame(int frames)
+{
+	win_frames++;
+	if (OSTicksToMilliseconds(OSGetSystemTime() - t_win) >= 10000) {
+		char st[300] = "";
+		double secs = OSTicksToMicroseconds(OSGetSystemTime() - t_win) / 1e6;
+		if (audio_ready)
+			audio_ax_stats(st, sizeof(st));
+		plog("play f=%d fps=%.2f%s", frames, win_frames / secs, st);
+		play_stats_reset();
+	}
+}
+#else
+#define play_stats_reset() do { } while (0)
+#define play_stats_frame(frames_) ((void)(frames_))
+#endif
+
 int main(int argc, char **argv)
 {
 	struct retro_game_info gi;
 	struct retro_system_av_info av;
 	int g, ok, frames = 0, gx2 = 0;
-	OSTime t_win;
-	uint32_t win_frames = 0, prev_hold = 0;
+	uint32_t prev_hold = 0;
 	(void)argc;
 	(void)argv;
 
 	WHBProcInit();
 	WHBLogCafeInit();
+#ifdef WIIU_DIAG
 	WHBLogUdpInit();
+#endif
 	t_start = OSGetSystemTime();
 	atexit(exit_handler);
 	WPADInit();
@@ -1068,16 +1127,20 @@ int main(int argc, char **argv)
 	mkdir(save_dir, 0777);
 	read_config();
 	settings_load_global();
+#ifdef WIIU_DIAG
 	if (cfg_test_input[0])
 		load_test_input(cfg_test_input);
+#endif
 	if (cfg_snap < 0)
 		cfg_snap = !cfg_zc;	/* zero-copy draws from VRAM itself; snapshot flips are for the copy path */
-	plog("pcsx_player start: build=%s gpu=%s flip=%d pad1=%x snap=%d defer=%d zc=%d filter=%s zcs=%d fsraw=%d preload=%d", BENCH_BUILD,
+	plog("pcsx_player start: build=%s gpu=%s flip=%d pad1=%x snap=%d defer=%d zc=%d filter=%s zcs=%d fsraw=%d preload=%d", PLAYER_VERSION,
 	     cfg_unai ? "unai" : "peops", cfg_flip, cfg_pad[0], cfg_snap, cfg_defer, cfg_zc, present_filter_name(present_filter), present_zc_single, wiiu_fsraw_on,
 	     &pcsxr_wiiu_cd_preload ? pcsxr_wiiu_cd_preload : -1);
 
 	scan(HOME_DIR "/games", 0);
+#ifdef WIIU_DIAG
 	scan(TEST_GAMES, 0);
+#endif
 	plog("%d games", n_games);
 
 	/* the core first (its options feed the settings pages), then GX2 (the launcher draws on it) */
@@ -1109,7 +1172,11 @@ int main(int argc, char **argv)
 	audio_ax_pace = 1;	/* the audio clock paces the emulation */
 	plog("audio: AX %s", audio_ready ? "up, pacing by the audio clock" : "FAILED (no sound, no pacing)");
 
-	g = menu_launcher(cfg_autostart, cfg_autostart_name);
+#ifdef WIIU_DIAG
+	g = menu_autostart(cfg_autostart, cfg_autostart_name);
+	if (g < 0)
+#endif
+	g = menu_launcher();
 	if (g < 0)
 		goto unload;
 	plog("game: %s (%d disc%s)", games[g], game_disc_count(g), game_disc_count(g) == 1 ? "" : "s");
@@ -1149,7 +1216,7 @@ int main(int argc, char **argv)
 		snprintf(state_base, sizeof(state_base), "%s/%s", save_dir, b ? b + 1 : games[g]);
 	}
 
-	t_win = OSGetSystemTime();
+	play_stats_reset();
 	while (WHBProcIsRunning()) {
 		OSTime t0 = OSGetSystemTime();
 		read_pads();
@@ -1170,8 +1237,7 @@ int main(int argc, char **argv)
 				prev_hold = vpad_hold_raw;	/* the button that closed the menu is not a game press */
 				/* no audio_ax_reset() here: the voices restart when the queue refills (a reset here crashed the
 				 * later shutdown) */
-				t_win = OSGetSystemTime();
-				win_frames = 0;
+				play_stats_reset();
 				continue;
 			}
 			if ((now & VPAD_BUTTON_MINUS) && (pressed & VPAD_BUTTON_L))
@@ -1184,6 +1250,7 @@ int main(int argc, char **argv)
 				filter_step(-1);
 			if ((now & VPAD_BUTTON_MINUS) && (pressed & VPAD_BUTTON_Y))
 				dither_toggle();
+#ifdef WIIU_DIAG
 			if (cfg_test_toggle && frames == cfg_test_toggle) {
 				filter_step(1);
 				dither_toggle();
@@ -1197,7 +1264,9 @@ int main(int argc, char **argv)
 				state_save_slot(1);
 			if (cfg_test_load && frames == cfg_test_load)
 				state_load_slot(1);
+#endif
 		}
+#ifdef WIIU_DIAG
 		if (cfg_test_hold && frames >= cfg_test_hold) {
 			int k;
 			plog("test_hold: frame %d held", frames);
@@ -1208,6 +1277,7 @@ int main(int argc, char **argv)
 			}
 			break;
 		}
+#endif
 		discs_tick();
 		frame_raw = 0;
 		if (&lightrec_frame_compiles)
@@ -1215,7 +1285,6 @@ int main(int argc, char **argv)
 		retro_run();
 		frames++;
 		rumble_update(0);
-		win_frames++;
 		if (!audio_ready && av.timing.fps > 0) {
 			/* no AX: pace by the clock */
 			OSTime due = t0 + OSMicrosecondsToTicks((uint64_t)(1e6 / av.timing.fps));
@@ -1223,19 +1292,13 @@ int main(int argc, char **argv)
 			if (due > n)
 				OSSleepTicks(due - n);
 		}
-		if (OSTicksToMilliseconds(OSGetSystemTime() - t_win) >= 10000) {
-			char st[300] = "";
-			double secs = OSTicksToMicroseconds(OSGetSystemTime() - t_win) / 1e6;
-			if (audio_ready)
-				audio_ax_stats(st, sizeof(st));
-			plog("play f=%d fps=%.2f%s", frames, win_frames / secs, st);
-			t_win = OSGetSystemTime();
-			win_frames = 0;
-		}
+		play_stats_frame(frames);
+#ifdef WIIU_DIAG
 		if (cfg_exit_frames && frames >= cfg_exit_frames) {
 			plog("exit_frames reached");
 			break;
 		}
+#endif
 	}
 	rumble_update(1);
 	gun_stop();
@@ -1247,7 +1310,9 @@ int main(int argc, char **argv)
 unload:
 	retro_deinit();
 	clean_exit = 1;
+#ifdef WIIU_DIAG
 	plog("CEMU_RUN_DONE");
+#endif
 	if (audio_ready)
 		audio_ax_shutdown();
 	SYSLaunchMenu();
@@ -1255,7 +1320,9 @@ unload:
 		OSSleepTicks(OSMillisecondsToTicks(100));
 	if (gx2)
 		present_thread_exit();
+#ifdef WIIU_DIAG
 	WHBLogUdpDeinit();
+#endif
 	WHBLogCafeDeinit();
 	WHBProcShutdown();
 	return 0;

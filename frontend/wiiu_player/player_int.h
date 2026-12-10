@@ -37,12 +37,15 @@ int state_save_slot(int slot);
 int state_load_slot(int slot);
 int state_slot_used(int slot);
 
-/* input: reads every controller (and a test script) once; returns UI_B_* buttons held. One call per 1/60 s tick,
+/* input: reads every controller (and in diag builds a test script) once; returns UI_B_* buttons held. One call per 1/60 s tick,
  * in game and in the menus. */
 uint32_t player_poll_ui(void);
 
 /* player_menu.c */
-int menu_launcher(int autostart, const char *autostart_name);	/* the game to play (games[] index), -1: quit */
+int menu_launcher(void);	/* the game to play (games[] index), -1: quit */
+#ifdef WIIU_DIAG
+int menu_autostart(int n, const char *name);	/* test keys: launcher entry n (1-based) or the first name match, else -1 */
+#endif
 int menu_ingame(void);			/* 1: quit to the Wii U Menu, 0: resume */
 void settings_load_global(void);	/* settings.txt: before the core reads its options */
 void settings_load_game(int g);		/* gamecfg/<game>.txt: after the game is chosen */
