@@ -134,11 +134,11 @@ void present_frame(const void *data, unsigned w, unsigned h, size_t pitch, int r
 }
 
 static GX2RBuffer status_uv_buf;
-static void draw_quad(GX2Texture *t, GX2RBuffer *posb, GX2RBuffer *uvb, WHBGfxShaderGroup *g, GX2Sampler *s);
+void present_draw_quad(GX2Texture *t, GX2RBuffer *posb, GX2RBuffer *uvb, WHBGfxShaderGroup *g, GX2Sampler *s);
 static void draw_tex_uv(GX2Texture *t, GX2RBuffer *uvb)
 {
 	WHBGfxClearColor(0, 0, 0, 1);
-	draw_quad(t, &pos_buf, uvb, &group, &sampler);
+	present_draw_quad(t, &pos_buf, uvb, &group, &sampler);
 }
 
 /* ---- GamePad progress screen (bench runs): the TV keeps the game, the GamePad shows progress ----

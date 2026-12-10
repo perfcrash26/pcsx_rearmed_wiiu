@@ -27,12 +27,13 @@ PPC_ARCH := -mcpu=750 -meabi -mhard-float
 PPC_CFLAGS := -O2 -g -Wall $(PPC_ARCH) -D__WIIU__ -D__WUT__ -isystem $(WUT_ROOT)/include
 FSRAW_O  := fsraw_wiiu.o
 FSRAW_LD := -Wl,--wrap=__wut_fsa_read,--wrap=__wut_fsa_seek
-COMMON_O := present_gx2.o audio_ax.o blit_gsh.o filters_gsh.o $(FSRAW_O)
+COMMON_O := present_gx2.o present_overlay.o audio_ax.o blit_gsh.o filters_gsh.o $(FSRAW_O)
 
 .PHONY: common
 
 common:
 	$(PPC_CC) $(PPC_CFLAGS) $(DEFS) $(INCLUDES) -c $(COMMON)/present_gx2.c -o present_gx2.o
+	$(PPC_CC) $(PPC_CFLAGS) $(DEFS) $(INCLUDES) -c $(COMMON)/present_overlay.c -o present_overlay.o
 	$(PPC_CC) $(PPC_CFLAGS) $(DEFS) -c $(COMMON)/audio_ax.c -o audio_ax.o
 	$(PPC_CC) $(PPC_CFLAGS) $(DEFS) -c $(COMMON)/fsraw_wiiu.c -o fsraw_wiiu.o
 	$(PPC_CC) $(PPC_ARCH) -c $(COMMON)/blit_gsh.c -o blit_gsh.o
