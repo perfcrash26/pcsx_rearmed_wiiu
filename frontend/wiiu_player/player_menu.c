@@ -3,10 +3,10 @@
  * GX2 overlay, plus the settings files and multi-disc sets.
  *
  * Settings: three layers over the core defaults and config.txt. sd:/wiiu/pcsx/settings.txt (all games) and
- * sd:/wiiu/pcsx/gamecfg/<game>.txt (one game, shared by its discs) hold key=value lines: opt.<core option>,
- * filter, pad1, gpu. The game file wins over settings.txt, which wins over config.txt. A setting changed in a menu
- * applies at once where it can (core options through GET_VARIABLE_UPDATE, filter, controller type); the renderer
- * applies at the next game start.
+ * sd:/wiiu/pcsx/gamecfg/<game>.txt (one game, shared by its discs) hold key=value lines: opt.<core option> and the
+ * frontend keys (filter, pad1-4, padmap, rumble, gun, gun_swap, gpu). The game file wins over settings.txt, which
+ * wins over config.txt. A setting changed in a menu applies at once where it can (core options through
+ * GET_VARIABLE_UPDATE, filter, controller type); the renderer applies at the next game start.
  *
  * Discs: files named "... (Disc N) ..." in the same place form a set: the launcher lists the set once, and after
  * the game loads the other discs are added to the core's disc list (no .m3u needed). .m3u and multi-disc PBP
@@ -281,7 +281,7 @@ static void apply_key(const char *k, const char *v)
 	} else if (!strcmp(k, "padmap"))
 		cfg_padmap = !strcmp(v, "separate");
 	else if (!strcmp(k, "rumble"))
-		cfg_rumble = !strcmp(v, "on");
+		cfg_rumble = atoi(v) || !strcmp(v, "on");
 	else
 		gun_setting(k, v);
 }
@@ -777,7 +777,7 @@ int menu_launcher(void)
 		items[0].label = "No games found.";
 		items[0].kind = UI_ITEM_INFO;
 		memset(&items[1], 0, sizeof(items[1]));
-		items[1].label = "Put .cue/.chd/.pbp/.iso/.ccd/.m3u files in sd:/wiiu/pcsx/games/ (one folder level).";
+		items[1].label = "Put .cue/.chd/.pbp/.iso/.ccd/.m3u/.exe files in sd:/wiiu/pcsx/games/ (one folder level).";
 		items[1].kind = UI_ITEM_INFO;
 		m.n = 2;
 	}
