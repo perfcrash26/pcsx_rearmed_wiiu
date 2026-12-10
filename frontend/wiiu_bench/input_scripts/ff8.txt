@@ -1,0 +1,7 @@
+# FF8 (US) disc 1: mash to New Game, opening film, infirmary (~14400), corridor with Quistis (~21000)
+# then cross for the dialogue and short walks
+mash 0 21400
+repeat 21400 120
+21400 6 cross
+21460 6 cross
+21470 40 down

@@ -20,6 +20,19 @@ Cemu, then by matching hashes on the console:
 | gt2arc.txt | Gran Turismo 2 (Arcade Mode)  | Single Player race, accelerating              | ~5000 (barrier ~6600) |
 | ff7.txt  | Final Fantasy VII (Disc 1)     | New Game, opening film, Midgar station        | ~10800              |
 | thps2.txt | Tony Hawk's Pro Skater 2 (.ccd) | Career, the Hangar (skates, ollies)         | ~4200               |
+| sotn.txt | Castlevania: Symphony of the Night | Richter prologue (climbs, whips) to Dracula | ~2200             |
+| ehrgeiz.txt | Ehrgeiz                     | Arcade, Godhand, first fight                  | ~2500               |
+| ff8.txt  | Final Fantasy VIII (Disc 1)    | New Game, opening film, infirmary, corridor, classroom | ~21400 (classroom ~29500) |
+| gdarius.txt | G. Darius                   | Stage 1 (shoots, weaves)                      | ~2400               |
+| dredd.txt | Judge Dredd                   | Hit the Streets, level 1-1 (pad, walks and shoots) | ~3300          |
+| r4.txt   | R4 - Ridge Racer Type 4        | Grand Prix, first race (accelerates)          | ~6600               |
+| rr.txt   | Ridge Racer                    | First race (accelerates)                      | ~1500               |
+| sh.txt   | Silent Hill                    | Normal, Harry in the foggy street (walks)     | ~2400               |
+| tobal2.txt | Tobal 2 (Japan)              | First fight (attacks, moves)                  | ~1200               |
+
+Most of the 2026-11-20 scripts are generated: an exact copy of `input=mash` up to the gameplay frame, then a
+gameplay pattern without START (it pauses most games). `mash <from> <to>` (FF8) runs the mash pattern only until
+`<to>`. Script lines are at most 159 characters (a longer comment line breaks the script).
 
 No script needed: Final Fantasy IX (Disc 1) reaches Zidane's room with `input=mash2` (~13500); Gran Turismo 2
 (Simulation Mode) runs its attract race replay with `input=none` (~3000).

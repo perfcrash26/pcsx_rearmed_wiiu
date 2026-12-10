@@ -443,11 +443,11 @@ static void input_poll(void) {}
  *   <frame> <hold> <button>[+<button>...]   press from <frame> for <hold> frames; buttons: up down left right
  *                                           cross circle square triangle start select l1 r1 l2 r2
  *   repeat <from> <period>                  presses at or after <from> repeat every <period> frames (gameplay)
- *   mash <frame>                            from <frame> on, also the input=mash pattern
+ *   mash <frame> [<end>]                    from <frame> (until <end>), also the input=mash pattern
  * '#' starts a comment. Scripts get a game from boot into gameplay (checked with shots=1 on the x86 build). */
 #define SCRIPT_MAX 256
 static struct { int f, n; uint16_t mask; } script_ev[SCRIPT_MAX];
-static int script_n, script_mash, script_rep_from, script_rep_period;
+static int script_n, script_mash, script_mash_end, script_rep_from, script_rep_period;
 static char script_name[40];
 
 static int script_pressed(int f, unsigned id)
@@ -474,7 +474,7 @@ static int16_t input_state(unsigned port, unsigned device, unsigned index, unsig
     if (input_mode == 3) {
         if (script_pressed(f, id))
             return 1;
-        if (script_mash < 0 || f < script_mash)
+        if (script_mash < 0 || f < script_mash || (script_mash_end >= 0 && f >= script_mash_end))
             return 0;
     }
     if (id == RETRO_DEVICE_ID_JOYPAD_START)
@@ -862,7 +862,7 @@ static int load_script(const char *name)
     int ln = 0;
     FILE *f;
     script_n = 0;
-    script_mash = script_rep_from = -1;
+    script_mash = script_mash_end = script_rep_from = -1;
     script_rep_period = 0;
     snprintf(script_name, sizeof(script_name), "%s", name);
     snprintf(fn, sizeof(fn), "%s.txt", name);
@@ -872,7 +872,7 @@ static int load_script(const char *name)
     }
     while (fgets(line, sizeof(line), f)) {
         char *h = strchr(line, '#'), btn[100], *t;
-        int a, b, mask = 0;
+        int a, b, nm, mask = 0;
         ln++;
         if (h)
             *h = 0;
@@ -880,8 +880,9 @@ static int load_script(const char *name)
             script_rep_from = a, script_rep_period = b;
             continue;
         }
-        if (sscanf(line, " mash %d", &a) == 1) {
+        if ((nm = sscanf(line, " mash %d %d", &a, &b)) >= 1) {
             script_mash = a;
+            script_mash_end = nm == 2 ? b : -1;
             continue;
         }
         if (sscanf(line, " %d %d %99s", &a, &b, btn) != 3) {
