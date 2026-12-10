@@ -752,7 +752,7 @@ int menu_launcher(void)
 	int i, chosen = -1;
 	launcher_build();
 	memset(&m, 0, sizeof(m));
-	m.title = "PCSX ReARMed for Wii U";
+	m.title = "PCSX ReARMed Upscaled";
 	m.items = items;
 	m.footer = "A: play   X: settings   HOME: quit";
 	if ((f = fopen(HOME_DIR "/last.txt", "r"))) {
