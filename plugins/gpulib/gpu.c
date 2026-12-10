@@ -1203,11 +1203,8 @@ static void GPUupdateLace(void)
   int updated = 1;
 
 #ifdef USE_ASYNC_GPU
-  {
-    extern int gpu_async_flip_mode;
-    if (!gpu.frameskip.set && gpu_async_flip_mode == 3 && gpu_async_enabled(&gpu))
-      gpu_async_try_delayed_flip(&gpu, 1);
-  }
+  if (!gpu.frameskip.set && gpu_async_flip_mode == 3 && gpu_async_enabled(&gpu))
+    gpu_async_try_delayed_flip(&gpu, 1);
 #endif
   if (gpu.frameskip.set) {
     uint32_t flip_delay = *gpu.state.frame_count - gpu.frameskip.last_flip_frame;

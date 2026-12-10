@@ -21,6 +21,7 @@ void gpu_async_sync(struct psx_gpu *gpu);
 int  gpu_async_sync_scanout(struct psx_gpu *gpu);
 void gpu_async_sync_ecmds(struct psx_gpu *gpu);
 void gpu_async_try_delayed_flip(struct psx_gpu *gpu, int force);
+extern int gpu_async_flip_mode;	/* frontend: 0 wait for the scan-out area, 3 delayed flip (gpu_async.c) */
 void gpu_async_notify_screen_change(struct psx_gpu *gpu);
 void gpu_async_set_interlace(struct psx_gpu *gpu, int enable, int is_odd);
 int  gpu_async_queue_snap(struct psx_gpu *gpu, int ofs, int w, int h, int sstride, int flags);
