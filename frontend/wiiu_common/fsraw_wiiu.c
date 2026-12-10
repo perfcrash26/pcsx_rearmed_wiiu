@@ -147,26 +147,38 @@ static ssize_t fs_raw_read(struct _reent *r, void *fdp, char *ptr, size_t len)
             return -1;
         return __real___wut_fsa_read(r, fdp, ptr, len);
     }
-    if (wiiu_fsraw_state == 0 && len >= 64) {
-        /* check once: a normal read of the same bytes must match (a race here only repeats the test) */
+    if (wiiu_fsraw_state == 0) {
+        /* check once: a normal read of the same bytes must match. Until then reads are plain: one too small to test
+         * goes through wut, and the test runs under the setup lock (one shared reference buffer) */
         uint32_t pos0 = f->offset, n = len < 4096 ? len : 4096;
         static char ref[4096];
-        ssize_t a = __real___wut_fsa_read(r, fdp, ref, n);
+        ssize_t a;
         int b;
-        if (a == 0)
-            return 0;	/* end of file: nothing to compare, test on a later read */
-        b = fs_raw_read1(k, dev->clientHandle, f->fd, pos0, n);
-        wiiu_fsraw_state = (a > 0 && b == (int)a && !memcmp(ref, fs_raw_slot[k].bounce, a)) ? 1 : -1;
-        blog("fsraw: self-test %s (client=%d file=%d pos=%u: plain %d, raw %d bytes)",
-             wiiu_fsraw_state > 0 ? "ok, reads go to FSA directly" : "FAILED, plain reads", (int)dev->clientHandle,
-             (int)f->fd, (unsigned)pos0, (int)a, b);
-        if (wiiu_fsraw_state < 0) {
-            /* wut's plain read moved the FSA file position as well as f->offset: move both back for the fallback */
-            if (a > 0 && fs_raw_resync(r, f, pos0) < 0)
-                return -1;
+        if (len < 64)
             return __real___wut_fsa_read(r, fdp, ptr, len);
+        OSLockMutex(&fs_raw_setup_lock);
+        if (wiiu_fsraw_state == 0) {
+            a = __real___wut_fsa_read(r, fdp, ref, n);
+            if (a == 0) {
+                OSUnlockMutex(&fs_raw_setup_lock);
+                return 0;	/* end of file: nothing to compare, test on a later read */
+            }
+            b = fs_raw_read1(k, dev->clientHandle, f->fd, pos0, n);
+            wiiu_fsraw_state = (a > 0 && b == (int)a && !memcmp(ref, fs_raw_slot[k].bounce, a)) ? 1 : -1;
+            blog("fsraw: self-test %s (client=%d file=%d pos=%u: plain %d, raw %d bytes)",
+                 wiiu_fsraw_state > 0 ? "ok, reads go to FSA directly" : "FAILED, plain reads", (int)dev->clientHandle,
+                 (int)f->fd, (unsigned)pos0, (int)a, b);
+            /* wut's plain read moved the FSA file position as well as f->offset: back for the fallback; raw reads
+             * take the position from f->offset, wherever FSA is */
+            if (wiiu_fsraw_state < 0 && a > 0 && fs_raw_resync(r, f, pos0) < 0) {
+                OSUnlockMutex(&fs_raw_setup_lock);
+                return -1;
+            }
+            f->offset = pos0;
         }
-        f->offset = pos0;	/* raw reads take the position from f->offset, wherever FSA is */
+        OSUnlockMutex(&fs_raw_setup_lock);
+        if (wiiu_fsraw_state < 0)
+            return __real___wut_fsa_read(r, fdp, ptr, len);
     }
     while (done < len) {
         uint32_t n = len - done > FS_RAW_BOUNCE ? FS_RAW_BOUNCE : (uint32_t)(len - done);
