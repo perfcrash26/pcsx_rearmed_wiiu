@@ -53,11 +53,11 @@ static void sensor_bars(int want)
 }
 
 /* the bars for this assignment of gun sources */
-static int bars_for(int touch_with_remote)
+static int bars_for(int touch_next_to_remote)
 {
 	if (set_bar != BAR_AUTO)
 		return set_bar;
-	return touch_with_remote ? BAR_TV : BAR_BOTH;
+	return touch_next_to_remote ? BAR_TV : BAR_BOTH;
 }
 
 static int started, type;		/* type: GUN_NONE when this game has no guns */
