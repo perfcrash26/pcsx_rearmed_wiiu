@@ -1304,8 +1304,7 @@ unload:
 	SYSLaunchMenu();
 	while (WHBProcIsRunning())
 		OSSleepTicks(OSMillisecondsToTicks(100));
-	if (gx2)
-		present_thread_exit();
+	present_thread_exit();	/* returns at once if the GX2 thread was never created */
 #ifdef WIIU_DIAG
 	WHBLogUdpDeinit();
 #endif

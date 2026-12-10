@@ -15,7 +15,6 @@
 #include <coreinit/cache.h>
 #include <coreinit/memdefaultheap.h>
 #include <coreinit/time.h>
-#include <gx2/clear.h>
 #include <gx2/context.h>
 #include <gx2/draw.h>
 #include <gx2/event.h>
@@ -26,7 +25,6 @@
 #include <gx2/sampler.h>
 #include <gx2/shaders.h>
 #include <gx2/texture.h>
-#include <gx2/utils.h>
 #include <gx2r/buffer.h>
 #include <gx2r/draw.h>
 #include <whb/gfx.h>
@@ -110,11 +108,14 @@ uint32_t present_raw_fmt = GX2_SURFACE_FORMAT_UNORM_R5_G5_B5_A1, present_raw_com
 #endif
 DIAG_EXPORT void present_shutdown(void);
 
+static int gfx_up;	/* WHBGfxInit done: present_shutdown undoes it, also after a failed init */
+
 DIAG_EXPORT int present_init(void)
 {
 	static const float pos[] = { -0.75f, -1.0f, 0.75f, -1.0f, 0.75f, 1.0f, -0.75f, 1.0f };   /* 4:3 in 16:9 */
 	if (!WHBGfxInit())
 		return 0;
+	gfx_up = 1;
 	if (!WHBGfxLoadGFDShaderGroup(&group, 0, blit_gsh))
 		return 0;
 	WHBGfxInitShaderAttribute(&group, "a_pos", 0, 0, GX2_ATTRIB_FORMAT_FLOAT_32_32);
@@ -411,7 +412,8 @@ static void cursor_init(void)
 			   GX2R_RESOURCE_USAGE_GPU_READ;
 	cur_uv_buf.elemSize = 8;
 	cur_uv_buf.elemCount = 4;
-	GX2RCreateBuffer(&cur_uv_buf);
+	if (!GX2RCreateBuffer(&cur_uv_buf))
+		return;	/* no cursors */
 	memcpy(GX2RLockBufferEx(&cur_uv_buf, 0), uv, sizeof(uv));
 	GX2RUnlockBufferEx(&cur_uv_buf, 0);
 	for (i = 0; i < PRESENT_CURSORS; i++) {
@@ -828,7 +830,7 @@ static int gx2_thread_main(int argc, void *argv)
 		/* wake at least every 100 ms (the on-screen text times out; in diag builds the GamePad progress screen moves in
 		 * runs without a picture); no sleep while a frame or a GPU copy is waiting (the event may have been taken by
 		 * the swap wait) */
-		if (slot_ready < 0 && gc_state != GC_PENDING)
+		if (slot_ready < 0 && gc_state != GC_PENDING && !redraw_req)
 			OSWaitEventWithTimeout(&ev_frame, 100000000ull);
 		if (thr_stop)
 			break;
@@ -887,8 +889,7 @@ static int gx2_thread_main(int argc, void *argv)
 	}
 	/* GX2 shuts down only after ProcUI has released the foreground; shutting down earlier hangs the exit */
 	OSWaitEvent(&ev_may_exit);
-	if (thr_ok)
-		present_shutdown();
+	present_shutdown();
 	thr_done = 1;
 	return 0;
 }
@@ -924,7 +925,7 @@ static int slot_get(void)
 		if (k != slot_ready && k != slot_cur && k != slot_prev && !slot_busy[k])
 			break;
 	if (k < SLOTS)
-		slot_busy[k] = 1;	/* two writers since snapshot flips: the GPU thread, and the emu thread (24-bit) */
+		slot_busy[k] = 1;	/* two writers: the GPU thread (snapshot flips) and the emu thread (24-bit) */
 	OSUnlockMutex(&slot_lock);
 	return k < SLOTS ? k : -1;
 }
@@ -983,7 +984,8 @@ int present_submit_raw(const void *vram, int vram_ofs, int w, int h, int sstride
 	return 1;
 }
 
-/* after the ProcUI loop: let the GX2 thread shut down, wait up to 3 s (never join: a stuck GX2 thread must not block the exit) */
+/* after the ProcUI loop: let the GX2 thread shut down, wait up to 3 s (never join: a stuck GX2 thread must not block
+ * the exit) */
 void present_thread_exit(void)
 {
 	int i;
@@ -996,13 +998,12 @@ void present_thread_exit(void)
 		OSSleepTicks(OSMillisecondsToTicks(10));
 }
 
+/* the app exits next: only GX2 itself is shut down, the buffers and textures go with the process */
 DIAG_EXPORT void present_shutdown(void)
 {
-	if (!ready)
+	if (!gfx_up)
 		return;
-	ready = 0;
-	GX2RDestroyBufferEx(&pos_buf, 0);
-	GX2RDestroyBufferEx(&uv_buf, 0);
+	gfx_up = ready = 0;
 	WHBGfxShutdown();
 }
 
