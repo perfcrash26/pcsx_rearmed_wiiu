@@ -1,7 +1,7 @@
 /*
  * Diag builds (WIIU_DIAG) only: included at the end of present_gx2.c, not compiled on its own. What the bench
- * (pcsx_bench) measures and shows: GPU time per frame, present counters, a GamePad progress screen and the
- * unthreaded present path (present=1).
+ * (pcsx_bench) measures and shows: GPU time per frame, present counters, a GamePad progress screen, the
+ * unthreaded present path (present=1) and the zero-copy experiment (present=3).
  * GPU time comes from bottom-of-pipe timestamps around the draw, read back a frame later (the GPU has finished it by
  * then), so nothing waits for them. Cemu returns all-ones timestamps: they are counted as invalid.
  */
@@ -246,6 +246,148 @@ static int diag_status_draw(void)
 	if (!status_on)
 		return 0;
 	draw_tex_uv(&status_tex, &status_uv_buf);
+	return 1;
+}
+
+/* ---- zero-copy (bench present=3): one texture whose image IS the core's VRAM (gpulib: 1024x512, 2048-byte lines, 256-byte
+ * aligned on Wii U), sampled at the display rectangle. The emulation thread only flushes the displayed rows; no
+ * copy, so no pulling of lines the GPU thread (core 2) just wrote into core 1's cache. The core may draw into VRAM
+ * while GX2 samples it: PS1 games draw into the other buffer, so a tear means a game drawing into what it shows.
+ * Not in the player: a game can draw into the displayed area after the flip, which shows as stray lines (copy at
+ * flip is the player's only mode). ---- */
+#define SLOT_Z SLOTS
+static GX2Texture ztex;
+static const void *z_vram;
+static volatile unsigned z_x, z_y, z_w, z_h;
+/* zcheck probe: sparse checksum of the displayed rect at the flip vs when the GX2 thread draws it */
+int present_zcheck;
+/* present_zcap_req=1 (bench): the GX2 thread copies the next zero-copy frame's rectangle into present_zcap_buf
+ * (1024 x 512 16-bit) right before it draws it, then sets present_zcap_done */
+volatile int present_zcap_req, present_zcap_done;
+volatile unsigned present_zcap_w, present_zcap_h;
+uint16_t *present_zcap_buf;
+volatile uint32_t present_zcheck_draws, present_zcheck_changed;
+static volatile uint32_t z_sum;
+
+static uint32_t zsum(const void *vram, unsigned x, unsigned y, unsigned w, unsigned h)
+{
+	uint32_t s = 0;
+	unsigned r, c;
+	for (r = 0; r < h; r += 8) {
+		const uint16_t *row = (const uint16_t *)vram + (y + r) * TEX_W + x;
+		for (c = 0; c < w; c++)
+			s = s * 31 + row[c];
+	}
+	return s;
+}
+
+static void ztex_init(const void *vram)
+{
+	memset(&ztex, 0, sizeof(ztex));
+	ztex.surface.width = TEX_W;
+	ztex.surface.height = TEX_H;
+	ztex.surface.depth = 1;
+	ztex.surface.mipLevels = 1;
+	ztex.surface.dim = GX2_SURFACE_DIM_TEXTURE_2D;
+	ztex.surface.format = RAW_FMT;
+	ztex.surface.tileMode = GX2_TILE_MODE_LINEAR_ALIGNED;
+	ztex.surface.use = GX2_SURFACE_USE_TEXTURE;
+	ztex.viewNumSlices = 1;
+	ztex.viewNumMips = 1;
+	ztex.compMap = RAW_COMP;
+	GX2CalcSurfaceSizeAndAlignment(&ztex.surface);
+	ztex.surface.image = (void *)vram;
+	GX2InitTextureRegs(&ztex);
+}
+
+/* the GX2 thread's view of the zero-copy frame: latched with the slot, so a new submit may replace z_* after the unlock */
+static const void *zl_vram;
+static unsigned zl_x, zl_y, zl_w, zl_h;
+
+static void zc_latch(int d)
+{
+	if (d != SLOT_Z)
+		return;
+	zl_vram = z_vram;
+	zl_x = z_x;
+	zl_y = z_y;
+	zl_w = z_w;
+	zl_h = z_h;
+}
+
+static int zc_prepare(int d)
+{
+	if (d != SLOT_Z)
+		return 0;
+	if (ztex.surface.image != zl_vram)
+		ztex_init(zl_vram);
+	GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE, (uint8_t *)ztex.surface.image + zl_y * TEX_W * 2, TEX_W * 2 * zl_h);
+	if (zl_x != uv_x || zl_y != uv_y || zl_w != uv_w || zl_h != uv_h)
+		set_uv_rect(zl_x, zl_y, zl_w, zl_h);
+	return 1;
+}
+
+static void zc_probe(int d)
+{
+	if (d != SLOT_Z)
+		return;
+	if (present_zcap_req && !present_zcap_done && uv_w <= 1024 && uv_h <= 512) {
+		/* GPU-time screenshot: the displayed rectangle as the GPU is about to sample it (after the swap wait) */
+		unsigned y;
+		for (y = 0; y < uv_h; y++)
+			memcpy(present_zcap_buf + y * uv_w, (const uint8_t *)ztex.surface.image + (uv_y + y) * TEX_W * 2 + uv_x * 2,
+			       uv_w * 2);
+		present_zcap_w = uv_w;
+		present_zcap_h = uv_h;
+		present_zcap_done = 1;
+	}
+	if (present_zcheck) {
+		present_zcheck_draws++;
+		present_zcheck_changed += zsum(ztex.surface.image, uv_x, uv_y, uv_w, uv_h) != z_sum;
+	}
+}
+
+static GX2Texture *zc_tex(int d)
+{
+	return d == SLOT_Z ? &ztex : NULL;
+}
+
+/* copy at flip time (no zero-copy) for single-buffered displays. 1: the flip shows the same buffer as the previous
+ * one (Tekken 3, GT2 start pages, FF7 single-buffered scenes); 2: 480i display that overlaps the drawing area;
+ * 0: always zero-copy */
+int present_zc_single = 1;
+volatile uint32_t present_zc_single_copies;
+
+/* zero-copy: returns 0 (caller falls back) unless the display rectangle lies inside VRAM without wrapping */
+int present_submit_vram_f(const void *vram, int vram_ofs, int w, int h, int sstride, int same_buf, int draw2disp)
+{
+	unsigned x = (vram_ofs & 2047) / 2, y = (vram_ofs >> 11) & 511;
+	int r;
+	if (!thr_ok || ((uintptr_t)vram & 255) || sstride != TEX_W * 2 || x + w > TEX_W || y + h > TEX_H)
+		return 0;
+	/* single-buffered display (Tekken 3): the game redraws this buffer right after the flip, and GX2 samples
+	 * it later, catching frames with the background redrawn and the characters not yet (they look translucent) */
+	if ((present_zc_single == 1 && same_buf) || (present_zc_single == 2 && draw2disp)) {
+		STAT(present_zc_single_copies++);
+		return 0;
+	}
+	/* flush only what GX2 will read: the displayed bytes of each row (dcbf also takes lines dirty on core 2) */
+	for (r = 0; r < h; r++)
+		DCFlushRange((void *)((const uint8_t *)vram + (y + r) * TEX_W * 2 + x * 2), w * 2);
+	if (present_zcheck)
+		z_sum = zsum(vram, x, y, w, h);
+	OSLockMutex(&slot_lock);
+	z_vram = vram;
+	z_x = x;
+	z_y = y;
+	z_w = w;
+	z_h = h;
+	if (slot_ready >= 0)
+		STAT(thr_dropped++);
+	slot_ready = SLOT_Z;
+	OSUnlockMutex(&slot_lock);
+	STAT(thr_submitted++);
+	OSSignalEvent(&ev_frame);
 	return 1;
 }
 

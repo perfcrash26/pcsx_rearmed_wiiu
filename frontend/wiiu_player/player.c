@@ -22,11 +22,9 @@
  *   opt.<core option>=<value>; gpu=unai|peops; analog=1 (player 1 DualShock); pad1..pad4=standard|dualshock|analog;
  *   padmap=shared|separate (controller 1 is player 1 with the GamePad, or player 2); rumble=0|1; filter=bilinear|nearest|dedither|xbr|xbr_hi|raa
  *   flip=0|3 (default 3: delayed flip), defer=<n> (deferred JIT compiles per frame, default 5), split=1 (unai on two
- *   GPU threads), snap=0|1 (default 1, 0 with zc=1: flips taken on the GPU thread, so the display gets the finished
- *   frame; snap=0 takes them on the emu thread and can hand over the previous frame), gpucopy=0 (CPU copy at
- *   flip), zc=1 (zero-copy present),
- *   zcs=0|1 (with zc=1: copy single-buffered flips, default 1), fsraw=0|1 (default 1: disc reads below Aroma's FS
- *   hooks), preload=1 (whole disc image in RAM at load)
+ *   GPU threads), snap=0|1 (default 1: flips taken on the GPU thread, so the display gets the finished frame; snap=0
+ *   takes them on the emu thread and can hand over the previous frame), gpucopy=0 (CPU copy at flip), fsraw=0|1
+ *   (default 1: disc reads below Aroma's FS hooks), preload=1 (whole disc image in RAM at load)
  *   gun=auto|off|guncon|justifier (light guns on ports 1-2; auto: gun games by disc serial, gun_db.c), gun_swap=on
  *   (swap guns 1 and 2), gun_cross=off (no crosshair for Wii Remote aim), gun_bar=auto|both|tv|gamepad (the
  *   sensor bars on during gun games, the TV bar and the GamePad's IR lights; auto: both, TV only while the GamePad
@@ -238,10 +236,7 @@ static const int wiiu_fsraw_on = 0;	/* WIIU_FSRAW=0 build: plain wut reads */
 #endif
 extern int pcsxr_wiiu_cd_preload __attribute__((weak));
 static int cfg_split;	/* split=1: unai over two GPU threads (cores 2 and 0) */
-/* zc=1: zero-copy (GX2 samples live VRAM). Default 0, copy at flip: a game can draw into the displayed area after
- * the flip, which zero-copy shows as stray lines over the picture */
-static int cfg_zc;
-static int cfg_defer = 5, cfg_snap = -1, cfg_flip = 3;
+static int cfg_defer = 5, cfg_snap = 1, cfg_flip = 3;
 int cfg_unai = 1;
 int game_loaded;
 #ifdef WIIU_DIAG	/* test keys (diag builds), see the header */
@@ -306,10 +301,6 @@ static void read_config_file(const char *path)
 		}
 		else if (!strcmp(buf, "preload") && &pcsxr_wiiu_cd_preload)
 			pcsxr_wiiu_cd_preload = atoi(eq);
-		else if (!strcmp(buf, "zc"))
-			cfg_zc = atoi(eq);
-		else if (!strcmp(buf, "zcs"))
-			present_zc_single = atoi(eq);
 		else if (!strcmp(buf, "analog"))
 			cfg_pad[0] = atoi(eq) ? RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1) : RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 0);
 		else if (!strncmp(buf, "pad", 3) && buf[3] >= '1' && buf[3] <= '4' && !buf[4])
@@ -466,7 +457,7 @@ static bool environment(unsigned cmd, void *data)
 static void video_refresh(const void *data, unsigned w, unsigned h, size_t pitch)
 {
 	if (frame_raw || !data)
-		return;	/* zero-copy took it, or a dupe */
+		return;	/* the raw path took it, or a dupe */
 	if (pixfmt == RETRO_PIXEL_FORMAT_RGB565)
 		present_submit_rgb565(data, w, h, pitch);
 }
@@ -477,35 +468,32 @@ extern int gpulib_snap_mode __attribute__((weak)), gpulib_snap_flip __attribute_
 extern int gpulib_queue_snap(int ofs, int w, int h, int sstride, int flags) __attribute__((weak));
 extern void gpulib_sync(void) __attribute__((weak));
 extern void (*gpu_async_snap_cb)(const void *vram, int ofs, int w, int h, int sstride, int flags) __attribute__((weak));
-extern int gpulib_flip_same_buffer(void) __attribute__((weak));
-extern int gpulib_draw_to_display(void) __attribute__((weak));
 
-static int take_flip(const void *vram, int vram_ofs, int w, int h, int sstride, int same_buf, int draw2disp)
+/* copy the flip into a staging slot: on the GPU (the GX2 thread), else on the CPU */
+static int take_flip(const void *vram, int vram_ofs, int w, int h, int sstride)
 {
 	const void *rows;
 	int pitch;
-	return (cfg_zc && present_submit_vram_f(vram, vram_ofs, w, h, sstride, same_buf, draw2disp)) ||
-	       present_submit_raw_gpu(vram, vram_ofs, w, h, sstride) ||
+	return present_submit_raw_gpu(vram, vram_ofs, w, h, sstride) ||
 	       present_submit_raw(vram, vram_ofs, w, h, sstride, &rows, &pitch);
 }
 
 static void snap_exec(const void *vram, int ofs, int w, int h, int sstride, int flags)
 {
-	take_flip(vram, ofs, w, h, sstride, flags & 1, (flags >> 1) & 1);
+	(void)flags;
+	take_flip(vram, ofs, w, h, sstride);
 }
 
 static int raw_vout(const void *vram, int vram_ofs, int w, int h, int sstride)
 {
-	int same_buf = gpulib_flip_same_buffer && gpulib_flip_same_buffer();
-	int draw2disp = gpulib_draw_to_display && gpulib_draw_to_display();
 	if (cfg_snap && &gpulib_snap_flip && gpulib_snap_flip) {
-		if ((vram_ofs & 2047) + w * 2 <= 2048 && gpulib_queue_snap(vram_ofs, w, h, sstride, same_buf | draw2disp << 1)) {
+		if ((vram_ofs & 2047) + w * 2 <= 2048 && gpulib_queue_snap(vram_ofs, w, h, sstride, 0)) {
 			frame_raw = 1;
 			return 1;
 		}
 		gpulib_sync();
 	}
-	if (take_flip(vram, vram_ofs, w, h, sstride, same_buf, draw2disp)) {
+	if (take_flip(vram, vram_ofs, w, h, sstride)) {
 		frame_raw = 1;
 		return 1;
 	}
@@ -1131,10 +1119,8 @@ int main(int argc, char **argv)
 	if (cfg_test_input[0])
 		load_test_input(cfg_test_input);
 #endif
-	if (cfg_snap < 0)
-		cfg_snap = !cfg_zc;	/* zero-copy draws from VRAM itself; snapshot flips are for the copy path */
-	plog("pcsx_player start: build=%s gpu=%s flip=%d pad1=%x snap=%d defer=%d zc=%d filter=%s zcs=%d fsraw=%d preload=%d", PLAYER_VERSION,
-	     cfg_unai ? "unai" : "peops", cfg_flip, cfg_pad[0], cfg_snap, cfg_defer, cfg_zc, present_filter_name(present_filter), present_zc_single, wiiu_fsraw_on,
+	plog("pcsx_player start: build=%s gpu=%s flip=%d pad1=%x snap=%d defer=%d filter=%s fsraw=%d preload=%d", PLAYER_VERSION,
+	     cfg_unai ? "unai" : "peops", cfg_flip, cfg_pad[0], cfg_snap, cfg_defer, present_filter_name(present_filter), wiiu_fsraw_on,
 	     &pcsxr_wiiu_cd_preload ? pcsxr_wiiu_cd_preload : -1);
 
 	scan(HOME_DIR "/games", 0);

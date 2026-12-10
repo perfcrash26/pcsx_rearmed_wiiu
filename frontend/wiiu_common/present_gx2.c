@@ -1,11 +1,11 @@
 /*
  * GX2 present for the Wii U frontends: draws each emulated frame on the TV and GamePad. GX2 runs on its own core
- * (present_thread_start) and takes frames as GPU copies of PS1 VRAM, CPU copies, or zero-copy textures over VRAM;
- * the game picture goes through the selected display filter (filters/), with one-line on-screen text
+ * (present_thread_start) and takes frames as GPU copies of PS1 VRAM or CPU copies; the game picture goes through
+ * the selected display filter (filters/), with one-line on-screen text
  * (present_osd), the menu overlay and the light gun crosshairs. WHBGfxBeginRender waits for the previous swap, so
  * presenting paces to vsync.
- * Diag builds (WIIU_DIAG) add GPU time per frame, counters, a GamePad progress screen and the bench's unthreaded
- * path: present_gx2_diag.c, included at the end of this file.
+ * Diag builds (WIIU_DIAG) add GPU time per frame, counters, a GamePad progress screen, the bench's unthreaded path
+ * and its zero-copy experiment (present=3): present_gx2_diag.c, included at the end of this file.
  * Shaders: blit.vert/.frag compiled to blit.gsh (blit_gsh.c); the filters in filters_gsh.c (filters/build.sh).
  */
 #ifdef __WIIU__
@@ -80,6 +80,10 @@ static void diag_frame_end(int fresh, OSTime t0, OSTime t1);
 static int diag_status_dirty(void);		/* the GamePad progress screen changed */
 static void diag_status_serve(void);		/* upload it */
 static int diag_status_draw(void);		/* draw it on the GamePad instead of the game: 1 = drawn */
+static void zc_latch(int d);			/* zero-copy (bench present=3): the rectangle of slot d, under slot_lock */
+static int zc_prepare(int d);			/* its texture, after the unlock: 1 = slot d was zero-copy */
+static void zc_probe(int d);			/* its zcheck / zcap probes, right before the draw */
+static GX2Texture *zc_tex(int d);
 /* bench raw_fmt / raw_comp: other texture formats for the raw VRAM rows */
 uint32_t present_raw_fmt = GX2_SURFACE_FORMAT_UNORM_R5_G5_B5_A1, present_raw_comp = 0x00010203;
 #define RAW_FMT ((GX2SurfaceFormat)present_raw_fmt)
@@ -96,6 +100,10 @@ uint32_t present_raw_fmt = GX2_SURFACE_FORMAT_UNORM_R5_G5_B5_A1, present_raw_com
 #define diag_status_dirty() 0
 #define diag_status_serve() do { } while (0)
 #define diag_status_draw() 0
+#define zc_latch(d_) do { } while (0)
+#define zc_prepare(d_) 0
+#define zc_probe(d_) do { } while (0)
+#define zc_tex(d_) NULL
 #define RAW_FMT GX2_SURFACE_FORMAT_UNORM_R5_G5_B5_A1	/* PS1 VRAM rows as they are */
 #define RAW_COMP 0x00010203
 #define RAW_STALE(sl_) (!(sl_)->raw)
@@ -556,57 +564,6 @@ static volatile uint32_t thr_submitted, thr_drawn, thr_dropped;
 static volatile uint64_t thr_draw_ticks, thr_wait_ticks;
 #endif
 
-/* zero-copy (present=3): one texture whose image IS the core's VRAM (gpulib: 1024x512, 2048-byte lines, 256-byte
- * aligned on Wii U), sampled at the display rectangle. The emulation thread only flushes the displayed rows; no
- * copy, so no pulling of lines the GPU thread (core 2) just wrote into core 1's cache. The core may draw into VRAM
- * while GX2 samples it: PS1 games draw into the other buffer, so a tear means a game drawing into what it shows. */
-#define SLOT_Z SLOTS
-static GX2Texture ztex;
-static const void *z_vram;
-static volatile unsigned z_x, z_y, z_w, z_h;
-#ifdef WIIU_DIAG
-/* zcheck probe: sparse checksum of the displayed rect at the flip vs when the GX2 thread draws it */
-int present_zcheck;
-/* present_zcap_req=1 (bench): the GX2 thread copies the next zero-copy frame's rectangle into present_zcap_buf
- * (1024 x 512 16-bit) right before it draws it, then sets present_zcap_done */
-volatile int present_zcap_req, present_zcap_done;
-volatile unsigned present_zcap_w, present_zcap_h;
-uint16_t *present_zcap_buf;
-volatile uint32_t present_zcheck_draws, present_zcheck_changed;
-static volatile uint32_t z_sum;
-
-static uint32_t zsum(const void *vram, unsigned x, unsigned y, unsigned w, unsigned h)
-{
-	uint32_t s = 0;
-	unsigned r, c;
-	for (r = 0; r < h; r += 8) {
-		const uint16_t *row = (const uint16_t *)vram + (y + r) * TEX_W + x;
-		for (c = 0; c < w; c++)
-			s = s * 31 + row[c];
-	}
-	return s;
-}
-#endif
-
-static void ztex_init(const void *vram)
-{
-	memset(&ztex, 0, sizeof(ztex));
-	ztex.surface.width = TEX_W;
-	ztex.surface.height = TEX_H;
-	ztex.surface.depth = 1;
-	ztex.surface.mipLevels = 1;
-	ztex.surface.dim = GX2_SURFACE_DIM_TEXTURE_2D;
-	ztex.surface.format = RAW_FMT;
-	ztex.surface.tileMode = GX2_TILE_MODE_LINEAR_ALIGNED;
-	ztex.surface.use = GX2_SURFACE_USE_TEXTURE;
-	ztex.viewNumSlices = 1;
-	ztex.viewNumMips = 1;
-	ztex.compMap = RAW_COMP;
-	GX2CalcSurfaceSizeAndAlignment(&ztex.surface);
-	ztex.surface.image = (void *)vram;
-	GX2InitTextureRegs(&ztex);
-}
-
 static void slot_set_format(struct slot *sl, int raw)
 {
 	sl->t.surface.format = raw ? RAW_FMT : GX2_SURFACE_FORMAT_UNORM_R5_G6_B5;
@@ -847,6 +804,12 @@ int present_submit_raw_gpu(const void *vram, int vram_ofs, int w, int h, int sst
 	return 1;
 }
 
+/* what slot d (from slot_ready / slot_cur) draws: none yet, a staging slot, or (diag builds) the zero-copy texture */
+static GX2Texture *frame_tex(int d)
+{
+	return d < 0 ? NULL : d < SLOTS ? &slots[d].t : zc_tex(d);
+}
+
 static int gx2_thread_main(int argc, void *argv)
 {
 	(void)argc; (void)argv;
@@ -861,8 +824,6 @@ static int gx2_thread_main(int argc, void *argv)
 	}
 	OSSignalEvent(&ev_up);
 	while (thr_ok && !thr_stop) {
-		const void *zv = NULL;
-		unsigned zx = 0, zy = 0, zw = 0, zh = 0;
 		int d, fresh, osd_end;
 		/* wake at least every 100 ms (the on-screen text times out; in diag builds the GamePad progress screen moves in
 		 * runs without a picture); no sleep while a frame or a GPU copy is waiting (the event may have been taken by
@@ -881,13 +842,7 @@ static int gx2_thread_main(int argc, void *argv)
 			slot_cur = d;
 		} else
 			d = slot_cur;	/* redraw the last frame (or nothing): new filter, text, menu or progress screen */
-		if (d == SLOT_Z) {	/* the rectangle with its frame: a new submit may replace it after the unlock */
-			zv = z_vram;
-			zx = z_x;
-			zy = z_y;
-			zw = z_w;
-			zh = z_h;
-		}
+		zc_latch(d);
 		OSUnlockMutex(&slot_lock);
 		osd_end = osd_until && OSGetSystemTime() >= osd_until;
 		if (!fresh && !diag_status_dirty() && !redraw_req && !osd_end)
@@ -902,13 +857,9 @@ static int gx2_thread_main(int argc, void *argv)
 		diag_frame_begin(t0);
 		if (d < 0)
 			;	/* no frame yet: the TV stays black */
-		else if (d == SLOT_Z) {
-			if (ztex.surface.image != zv)
-				ztex_init(zv);
-			GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE, (uint8_t *)ztex.surface.image + zy * TEX_W * 2, TEX_W * 2 * zh);
-			if (zx != uv_x || zy != uv_y || zw != uv_w || zh != uv_h)
-				set_uv_rect(zx, zy, zw, zh);
-		} else {
+		else if (zc_prepare(d))
+			;
+		else {
 			GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE, slots[d].t.surface.image, TEX_W * 2 * slots[d].h);
 			if (uv_x || uv_y || slots[d].w != uv_w || slots[d].h != uv_h)
 				set_uv(slots[d].w, slots[d].h);
@@ -922,28 +873,13 @@ static int gx2_thread_main(int argc, void *argv)
 		OSUnlockMutex(&slot_lock);
 		diag_gpu_sample(0);
 		GX2SetShaderMode(GX2_SHADER_MODE_UNIFORM_REGISTER);
-#ifdef WIIU_DIAG
-		if (d == SLOT_Z && present_zcap_req && !present_zcap_done && uv_w <= 1024 && uv_h <= 512) {
-			/* GPU-time screenshot: the displayed rectangle as the GPU is about to sample it (after the swap wait) */
-			unsigned y;
-			for (y = 0; y < uv_h; y++)
-				memcpy(present_zcap_buf + y * uv_w, (const uint8_t *)ztex.surface.image + (uv_y + y) * TEX_W * 2 + uv_x * 2,
-				       uv_w * 2);
-			present_zcap_w = uv_w;
-			present_zcap_h = uv_h;
-			present_zcap_done = 1;
-		}
-		if (d == SLOT_Z && present_zcheck) {
-			present_zcheck_draws++;
-			present_zcheck_changed += zsum(ztex.surface.image, uv_x, uv_y, uv_w, uv_h) != z_sum;
-		}
-#endif
+		zc_probe(d);
 		WHBGfxBeginRenderTV();
-		draw_tex(d < 0 ? NULL : d == SLOT_Z ? &ztex : &slots[d].t);
+		draw_tex(frame_tex(d));
 		WHBGfxFinishRenderTV();
 		WHBGfxBeginRenderDRC();
 		if (!diag_status_draw())
-			draw_tex(d < 0 ? NULL : d == SLOT_Z ? &ztex : &slots[d].t);
+			draw_tex(frame_tex(d));
 		WHBGfxFinishRenderDRC();
 		diag_gpu_sample(1);
 		WHBGfxFinishRender();
@@ -1044,49 +980,6 @@ int present_submit_raw(const void *vram, int vram_ofs, int w, int h, int sstride
 	*rows = slots[k].t.surface.image;
 	*pitch = TEX_W * 2;
 	slot_put(k, w, h, 1);
-	return 1;
-}
-
-/* copy at flip time (no zero-copy) for single-buffered displays. 1: the flip shows the same buffer as the previous
- * one (Tekken 3, GT2 start pages, FF7 single-buffered scenes); 2: 480i display that overlaps the drawing area;
- * 0: always zero-copy */
-int present_zc_single = 1;
-#ifdef WIIU_DIAG
-volatile uint32_t present_zc_single_copies;
-#endif
-
-/* zero-copy: returns 0 (caller falls back) unless the display rectangle lies inside VRAM without wrapping */
-int present_submit_vram_f(const void *vram, int vram_ofs, int w, int h, int sstride, int same_buf, int draw2disp)
-{
-	unsigned x = (vram_ofs & 2047) / 2, y = (vram_ofs >> 11) & 511;
-	int r;
-	if (!thr_ok || ((uintptr_t)vram & 255) || sstride != TEX_W * 2 || x + w > TEX_W || y + h > TEX_H)
-		return 0;
-	/* single-buffered display (Tekken 3): the game redraws this buffer right after the flip, and GX2 samples
-	 * it later, catching frames with the background redrawn and the characters not yet (they look translucent) */
-	if ((present_zc_single == 1 && same_buf) || (present_zc_single == 2 && draw2disp)) {
-		STAT(present_zc_single_copies++);
-		return 0;
-	}
-	/* flush only what GX2 will read: the displayed bytes of each row (dcbf also takes lines dirty on core 2) */
-	for (r = 0; r < h; r++)
-		DCFlushRange((void *)((const uint8_t *)vram + (y + r) * TEX_W * 2 + x * 2), w * 2);
-#ifdef WIIU_DIAG
-	if (present_zcheck)
-		z_sum = zsum(vram, x, y, w, h);
-#endif
-	OSLockMutex(&slot_lock);
-	z_vram = vram;
-	z_x = x;
-	z_y = y;
-	z_w = w;
-	z_h = h;
-	if (slot_ready >= 0)
-		STAT(thr_dropped++);
-	slot_ready = SLOT_Z;
-	OSUnlockMutex(&slot_lock);
-	STAT(thr_submitted++);
-	OSSignalEvent(&ev_frame);
 	return 1;
 }
 

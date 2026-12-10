@@ -28,10 +28,6 @@ int present_submit_raw(const void *vram, int vram_ofs, int w, int h, int sstride
 int present_submit_raw_gpu(const void *vram, int vram_ofs, int w, int h, int sstride);
 extern int present_gpu_copy;
 extern int present_gpu_copy_selftest;
-/* zero-copy present of the display rectangle in VRAM (0 = not taken), with the flip's single-buffer tests passed
- * in (snapshot flips: taken on the GPU thread) */
-int present_submit_vram_f(const void *vram, int vram_ofs, int w, int h, int sstride, int same_buf, int draw2disp);
-extern int present_zc_single;
 void present_thread_exit(void);
 
 #ifdef WIIU_DIAG
@@ -45,6 +41,10 @@ int present_thread_active(void);
 extern uint32_t present_raw_fmt, present_raw_comp;
 extern volatile uint32_t present_gpu_copies, present_gpu_copy_fallbacks;
 uint64_t present_gpu_copy_ticks(int reset);
+/* zero-copy present of the display rectangle in VRAM (0 = not taken), with the flip's single-buffer tests passed
+ * in (snapshot flips: taken on the GPU thread); bench present=3 */
+int present_submit_vram_f(const void *vram, int vram_ofs, int w, int h, int sstride, int same_buf, int draw2disp);
+extern int present_zc_single;
 extern volatile uint32_t present_zc_single_copies;
 extern int present_zcheck;
 extern volatile uint32_t present_zcheck_draws, present_zcheck_changed;
