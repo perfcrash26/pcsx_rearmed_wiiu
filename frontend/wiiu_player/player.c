@@ -435,82 +435,12 @@ static void play_stats_frame(int frames)
 #define play_stats_frame(frames_) ((void)(frames_))
 #endif
 
-int main(int argc, char **argv)
+/* the chosen game: load it, set up its controllers, discs and renderer, and the save-state name; 0 if it failed */
+static int start_game(int g, int gx2, struct retro_system_av_info *av)
 {
 	struct retro_game_info gi;
-	struct retro_system_av_info av;
-	int g, ok, frames = 0, gx2 = 0;
-	uint32_t prev_hold = 0;
-	(void)argc;
-	(void)argv;
+	int ok;
 
-	WHBProcInit();
-	WHBLogCafeInit();
-#ifdef WIIU_DIAG
-	WHBLogUdpInit();
-#endif
-	t_start = OSGetSystemTime();
-	atexit(exit_handler);
-	WPADInit();
-	KPADInit();
-	WPADEnableURCC(TRUE);		/* Pro Controllers */
-	WPADEnableWiiRemote(TRUE);	/* Wii Remotes, for their Classic Controllers */
-	mkdir(HOME_DIR, 0777);
-	mkdir(HOME_DIR "/games", 0777);
-	mkdir(sys_dir, 0777);
-	mkdir(save_dir, 0777);
-	read_config();
-	settings_load_global();
-#ifdef WIIU_DIAG
-	if (cfg_test_input[0])
-		load_test_input(cfg_test_input);
-#endif
-	plog("pcsx_player start: build=%s gpu=%s flip=%d pad1=%x snap=%d defer=%d filter=%s fsraw=%d preload=%d", PLAYER_VERSION,
-	     cfg_unai ? "unai" : "peops", cfg_flip, cfg_pad[0], cfg_snap, cfg_defer, present_filter_name(present_filter), wiiu_fsraw_on,
-	     &pcsxr_wiiu_cd_preload ? pcsxr_wiiu_cd_preload : -1);
-
-	scan(HOME_DIR "/games", 0);
-#ifdef WIIU_DIAG
-	scan(TEST_GAMES, 0);
-#endif
-	plog("%d games", n_games);
-
-	/* the core first (its options feed the settings pages), then GX2 (the launcher draws on it) */
-	if (cfg_flip != 0 && cfg_flip != 3) {
-		plog("flip=%d unsupported (0 or 3), using 0", cfg_flip);
-		cfg_flip = 0;
-	}
-	if (&gpu_async_flip_mode)
-		gpu_async_flip_mode = cfg_flip;
-	retro_set_environment(environment);
-	retro_set_video_refresh(video_refresh);
-	retro_set_audio_sample(audio_sample);
-	retro_set_audio_sample_batch(audio_batch);
-	retro_set_input_poll(input_poll);
-	retro_set_input_state(input_state);
-	retro_init();
-	if (!n_opts)
-		apply_our_options();	/* the core didn't announce its options: ours only */
-	plog("core options: %d (%s)", n_opts, core_opt_defs ? "v2 descriptions" : "no descriptions");
-
-	/* HOME opens our menu (player_menu.c); the system HOME overlay would need GX2 released from the present thread
-	 * (core 0) while ProcUI calls back on this one */
-	OSEnableHomeButtonMenu(FALSE);
-	gx2 = present_thread_start(0);
-	plog("present: GX2 thread on core 0 %s", gx2 ? "up" : "FAILED");
-	plog("present: GPU copy self-test %s", present_gpu_copy_selftest < 0 ? "not run" :
-	     present_gpu_copy_selftest ? "ok" : "FAILED (CPU copy at flip)");
-	audio_ready = audio_ax_init();
-	audio_ax_pace = 1;	/* the audio clock paces the emulation */
-	plog("audio: AX %s", audio_ready ? "up, pacing by the audio clock" : "FAILED (no sound, no pacing)");
-
-#ifdef WIIU_DIAG
-	g = menu_autostart(cfg_autostart, cfg_autostart_name);
-	if (g < 0)
-#endif
-	g = menu_launcher();
-	if (g < 0)
-		goto unload;
 	plog("game: %s (%d disc%s)", games[g], game_disc_count(g), game_disc_count(g) == 1 ? "" : "s");
 	settings_load_game(g);
 	if (&gpu_dual_unai)
@@ -521,7 +451,7 @@ int main(int argc, char **argv)
 	ok = retro_load_game(&gi);
 	plog("load %s: %s", gi.path, ok ? "OK" : "FAILED");
 	if (!ok)
-		goto unload;
+		return 0;
 	game_loaded = 1;
 	{
 		unsigned p;
@@ -534,7 +464,7 @@ int main(int argc, char **argv)
 	discs_setup(g);
 	if (cfg_split && gpulib_split)
 		plog("split rendering: %s", gpulib_split(1) ? "on" : "not possible");
-	retro_get_system_av_info(&av);
+	retro_get_system_av_info(av);
 	pl_vout_raw_cb = gx2 ? raw_vout : NULL;
 	if (&gpu_async_snap_cb)
 		gpu_async_snap_cb = snap_exec;
@@ -551,6 +481,14 @@ int main(int argc, char **argv)
 		const char *b = strrchr(games[g], '/');
 		snprintf(state_base, sizeof(state_base), "%s/%s", save_dir, b ? b + 1 : games[g]);
 	}
+	return 1;
+}
+
+/* the game loop until quit (combo, menu, or a diag test key), then the game is unloaded */
+static void run_game(const struct retro_system_av_info *av)
+{
+	int frames = 0;
+	uint32_t prev_hold = 0;
 
 	play_stats_reset();
 	while (WHBProcIsRunning()) {
@@ -621,9 +559,9 @@ int main(int argc, char **argv)
 		retro_run();
 		frames++;
 		rumble_update(0);
-		if (!audio_ready && av.timing.fps > 0) {
+		if (!audio_ready && av->timing.fps > 0) {
 			/* no AX: pace by the clock */
-			OSTime due = t0 + OSMicrosecondsToTicks((uint64_t)(1e6 / av.timing.fps));
+			OSTime due = t0 + OSMicrosecondsToTicks((uint64_t)(1e6 / av->timing.fps));
 			OSTime n = OSGetSystemTime();
 			if (due > n)
 				OSSleepTicks(due - n);
@@ -643,6 +581,85 @@ int main(int argc, char **argv)
 		gpulib_snap_mode = 0;
 	retro_unload_game();	/* memory cards are written by the core as the game saves; this flushes the rest */
 	game_loaded = 0;
+}
+
+int main(int argc, char **argv)
+{
+	struct retro_system_av_info av;
+	int g, gx2 = 0;
+	(void)argc;
+	(void)argv;
+
+	WHBProcInit();
+	WHBLogCafeInit();
+#ifdef WIIU_DIAG
+	WHBLogUdpInit();
+#endif
+	t_start = OSGetSystemTime();
+	atexit(exit_handler);
+	WPADInit();
+	KPADInit();
+	WPADEnableURCC(TRUE);		/* Pro Controllers */
+	WPADEnableWiiRemote(TRUE);	/* Wii Remotes, for their Classic Controllers */
+	mkdir(HOME_DIR, 0777);
+	mkdir(HOME_DIR "/games", 0777);
+	mkdir(sys_dir, 0777);
+	mkdir(save_dir, 0777);
+	read_config();
+	settings_load_global();
+#ifdef WIIU_DIAG
+	if (cfg_test_input[0])
+		load_test_input(cfg_test_input);
+#endif
+	plog("pcsx_player start: build=%s gpu=%s flip=%d pad1=%x snap=%d defer=%d filter=%s fsraw=%d preload=%d", PLAYER_VERSION,
+	     cfg_unai ? "unai" : "peops", cfg_flip, cfg_pad[0], cfg_snap, cfg_defer, present_filter_name(present_filter), wiiu_fsraw_on,
+	     &pcsxr_wiiu_cd_preload ? pcsxr_wiiu_cd_preload : -1);
+
+	scan(HOME_DIR "/games", 0);
+#ifdef WIIU_DIAG
+	scan(TEST_GAMES, 0);
+#endif
+	plog("%d games", n_games);
+
+	/* the core first (its options feed the settings pages), then GX2 (the launcher draws on it) */
+	if (cfg_flip != 0 && cfg_flip != 3) {
+		plog("flip=%d unsupported (0 or 3), using 0", cfg_flip);
+		cfg_flip = 0;
+	}
+	if (&gpu_async_flip_mode)
+		gpu_async_flip_mode = cfg_flip;
+	retro_set_environment(environment);
+	retro_set_video_refresh(video_refresh);
+	retro_set_audio_sample(audio_sample);
+	retro_set_audio_sample_batch(audio_batch);
+	retro_set_input_poll(input_poll);
+	retro_set_input_state(input_state);
+	retro_init();
+	if (!n_opts)
+		apply_our_options();	/* the core didn't announce its options: ours only */
+	plog("core options: %d (%s)", n_opts, core_opt_defs ? "v2 descriptions" : "no descriptions");
+
+	/* HOME opens our menu (player_menu.c); the system HOME overlay would need GX2 released from the present thread
+	 * (core 0) while ProcUI calls back on this one */
+	OSEnableHomeButtonMenu(FALSE);
+	gx2 = present_thread_start(0);
+	plog("present: GX2 thread on core 0 %s", gx2 ? "up" : "FAILED");
+	plog("present: GPU copy self-test %s", present_gpu_copy_selftest < 0 ? "not run" :
+	     present_gpu_copy_selftest ? "ok" : "FAILED (CPU copy at flip)");
+	audio_ready = audio_ax_init();
+	audio_ax_pace = 1;	/* the audio clock paces the emulation */
+	plog("audio: AX %s", audio_ready ? "up, pacing by the audio clock" : "FAILED (no sound, no pacing)");
+
+#ifdef WIIU_DIAG
+	g = menu_autostart(cfg_autostart, cfg_autostart_name);
+	if (g < 0)
+#endif
+	g = menu_launcher();
+	if (g < 0)
+		goto unload;
+	if (!start_game(g, gx2, &av))
+		goto unload;
+	run_game(&av);
 unload:
 	retro_deinit();
 	clean_exit = 1;
