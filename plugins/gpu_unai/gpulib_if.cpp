@@ -205,7 +205,8 @@ static inline bool need_lighting(u32 rgb_raw)
   return (rgb_raw & HTOLE32(0xF8F8F8)) != HTOLE32(0x808080);
 }
 
-static inline void textured_sprite(int &cpu_cycles_sum, int &cpu_cycles)
+/* poly: a textured quad simplified into sprites; the GP0(E1) texture flip applies to rectangles only */
+static inline void textured_sprite(int &cpu_cycles_sum, int &cpu_cycles, bool poly = false)
 {
   u32 PRIM = le32_to_u32(gpu_unai.PacketBuffer.U4[0]) >> 24;
   gpuSetCLUT(le32_to_u32(gpu_unai.PacketBuffer.U4[2]) >> 16);
@@ -228,7 +229,13 @@ static inline void textured_sprite(int &cpu_cycles_sum, int &cpu_cycles)
     driver_idx |= Lighting;
   PS driver = gpuSpriteDrivers[driver_idx];
   PtrUnion packet = { .ptr = (void*)&gpu_unai.PacketBuffer };
-  gpuDrawS(packet, driver, &w, &h);
+  if (poly) {
+    u32 flip = gpu_unai.inn.spr_flip;
+    gpu_unai.inn.spr_flip = 0;
+    gpuDrawS(packet, driver, &w, &h);
+    gpu_unai.inn.spr_flip = flip;
+  } else
+    gpuDrawS(packet, driver, &w, &h);
   gput_sum(cpu_cycles_sum, cpu_cycles, gput_sprite(w, h));
 }
 
@@ -586,7 +593,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
               gpu_unai.PacketBuffer.U4)))
         {
           for (i = 0;; ) {
-            textured_sprite(cpu_cycles_sum, cpu_cycles);
+            textured_sprite(cpu_cycles_sum, cpu_cycles, true);
             if (++i >= simplified_count)
               break;
             memcpy(&gpu_unai.PacketBuffer.U4[0], &gpu_unai.PacketBuffer.U4[i * 4], 16);
@@ -710,7 +717,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
               gpu_unai.PacketBuffer.U4)))
         {
           for (i = 0;; ) {
-            textured_sprite(cpu_cycles_sum, cpu_cycles);
+            textured_sprite(cpu_cycles_sum, cpu_cycles, true);
             if (++i >= simplified_count)
               break;
             memcpy(&gpu_unai.PacketBuffer.U4[0], &gpu_unai.PacketBuffer.U4[i * 4], 16);
