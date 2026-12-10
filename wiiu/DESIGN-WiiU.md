@@ -29,8 +29,9 @@ Gran Turismo 2 274% → 379%, Final Fantasy VII 384% → 495%.
 
 ## Next
 
-1. Upscaling: 2x in 240-line modes, 1.5x in 480-line modes. The ARM-only enhanced renderer needs a big-endian port,
-   or a GX2 renderer.
+1. Upscaling: 2x in 240-line modes, 1.5x in 480-line modes. Upstream's enhanced renderer (gpu_neon) is
+   little-endian only and needs byte-order work first; since 017d2fef it can enhance the width alone (2x the
+   pixels, not 4x). The other route is a GX2 renderer.
 2. Recompile time budget per frame, instead of a count (Omega Boost's launch stutter).
 3. CD read-ahead for `.ccd`/`.img` images with subchannel data.
 4. Button remapping, fast-forward, more gun games.

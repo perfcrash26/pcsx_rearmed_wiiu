@@ -13,7 +13,8 @@ Output in `wiiu/dist/`: `pcsx_player.wuhb`, `COPYING`, `THIRD-PARTY-NOTICES.txt`
 Add `-e DIAG=1` for the diag build (`WIIU_DIAG=1`): UDP log, test keys, profiler and the benchmark app
 (`frontend/wiiu_bench`). Its tile name ends in " diag". The plain build has none of these.
 
-`make -f Makefile.libretro platform=wiiu` sets the Wii U options: `NEED_SYSCONF=1`, `WIIU_CODEGEN=1` (recompiler
+Objects go to `obj/libretro-wiiu/` (plain) and `obj/libretro-wiiu-diag/` (diag), so switching between the two never
+mixes objects. `make -f Makefile.libretro platform=wiiu` sets the Wii U options: `NEED_SYSCONF=1`, `WIIU_CODEGEN=1` (recompiler
 code buffer in the system's code area), `USE_ASYNC_GPU=1`, `USE_ASYNC_CDROM=1`, `BUILTIN_GPU=dual` (unai and
 P.E.Op.S.).
 
