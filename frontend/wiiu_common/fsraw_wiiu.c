@@ -1,4 +1,4 @@
-/* Wii U: file reads below Aroma's file system hooks (shared by pcsx_bench and pcsx_player).
+/* Wii U: file reads below Aroma's file system hooks (pcsx_player, and pcsx_bench in diag builds).
  *
  * Aroma's ContentRedirection module hooks the app's FS/FSA calls and runs each on a priority-0 IO thread on the
  * caller's core. On the console that thread can spin forever in the middle of an ordinary read (seen while
@@ -8,11 +8,8 @@
  * Opens, closes, SEEK_END, writes and all other files still go through wut.
  *
  * Linked with -Wl,--wrap=__wut_fsa_read,--wrap=__wut_fsa_seek. The wrappers here are weak, so an app can
- * define its own (the bench adds a trace) and call wiiu_fs_read / wiiu_fs_seek.
- *
- * Build flag WIIU_FSRAW (frontend/wiiu_common/common.mk, default 1): with WIIU_FSRAW=0 this file isn't compiled or
- * linked, there are no --wrap flags, the bench's fstrace wrappers are left out too, and the apps' fsraw= keys only
- * log "fsraw: not in this build (WIIU_FSRAW=0)". The apps see the flag as -DWIIU_FSRAW=0/1. */
+ * define its own (the bench adds a trace) and call wiiu_fs_read / wiiu_fs_seek. The apps' fsraw= key sets
+ * wiiu_fsraw_on. */
 #include <errno.h>
 #include <fcntl.h>
 #include <malloc.h>

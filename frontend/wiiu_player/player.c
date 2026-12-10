@@ -229,11 +229,7 @@ static int player_idle_compile(void)
 extern int gpulib_split(int on) __attribute__((weak));
 /* disc image reads: fsraw=1 (default) reads below Aroma's file system hooks (fsraw_wiiu.c: Aroma's IO thread can
  * hang a core mid-read); preload=1 reads the whole image into RAM at load instead (backup: ~27 s per 580 MB) */
-#if WIIU_FSRAW
 #include "fsraw_wiiu.h"
-#else
-static const int wiiu_fsraw_on = 0;	/* WIIU_FSRAW=0 build: plain wut reads */
-#endif
 extern int pcsxr_wiiu_cd_preload __attribute__((weak));
 static int cfg_split;	/* split=1: unai over two GPU threads (cores 2 and 0) */
 static int cfg_defer = 5, cfg_snap = 1, cfg_flip = 3;
@@ -292,13 +288,8 @@ static void read_config_file(const char *path)
 			cfg_defer = atoi(eq);
 		else if (!strcmp(buf, "snap"))
 			cfg_snap = atoi(eq);
-		else if (!strcmp(buf, "fsraw")) {
-#if WIIU_FSRAW
+		else if (!strcmp(buf, "fsraw"))
 			wiiu_fsraw_on = atoi(eq);
-#else
-			plog("fsraw: not in this build (WIIU_FSRAW=0)");
-#endif
-		}
 		else if (!strcmp(buf, "preload") && &pcsxr_wiiu_cd_preload)
 			pcsxr_wiiu_cd_preload = atoi(eq);
 		else if (!strcmp(buf, "analog"))

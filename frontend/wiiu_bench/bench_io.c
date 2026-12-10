@@ -206,7 +206,7 @@ void zcap_request(int frame)
  * --wrap) except the iostress thread's: sequence number, thread, core, frame, size/position, result. The last
  * "fsr N >" without its "fsr N <" is the call that hung. */
 int fs_trace;
-#if WIIU_FSRAW	/* the wrappers need fsraw_wiiu.c and its --wrap link flags */
+#ifdef __WIIU__	/* the wrappers need fsraw_wiiu.c and its --wrap link flags */
 static volatile uint32_t fs_seq;
 struct _reent;
 ssize_t __real___wut_fsa_read(struct _reent *r, void *fd, char *ptr, size_t len);
@@ -240,5 +240,5 @@ off_t __wrap___wut_fsa_seek(struct _reent *r, void *fd, off_t pos, int dir)
     blog("fsr %u < %lld", n, (long long)ret);
     return ret;
 }
-#endif	/* WIIU_FSRAW */
+#endif	/* __WIIU__ */
 #endif

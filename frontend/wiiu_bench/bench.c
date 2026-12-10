@@ -42,10 +42,8 @@
 #endif
 
 #include "bench.h"
-#if WIIU_FSRAW
+#ifdef __WIIU__
 #include "fsraw_wiiu.h"
-#elif defined(__WIIU__)
-static const int wiiu_fsraw_on = 0;	/* WIIU_FSRAW=0 build: plain wut reads */
 #endif
 
 
@@ -1246,9 +1244,7 @@ int main(int argc, char **argv)
             io_gap_us = io_solo = 0;
             io_prio = -1;
             fs_trace = 0;
-#if WIIU_FSRAW
             wiiu_fsraw_on = 0;	/* bench: off unless the run says fsraw=1 */
-#endif
             if (&pcsxr_wiiu_cd_bufsize)
                 pcsxr_wiiu_cd_bufsize = 128 * 1024;
             if (&pcsxr_wiiu_cd_preload)
@@ -1321,15 +1317,10 @@ int main(int argc, char **argv)
                     pcsxr_wiiu_cd_bufsize = atoi(eq);
                 else if (!strcmp(tok, "cdpreload") && &pcsxr_wiiu_cd_preload)
                     pcsxr_wiiu_cd_preload = atoi(eq);
-#if WIIU_FSRAW
                 else if (!strcmp(tok, "fsraw"))
                     wiiu_fsraw_on = atoi(eq);
                 else if (!strcmp(tok, "fstrace"))
                     fs_trace = atoi(eq);
-#else
-                else if (!strcmp(tok, "fsraw") || !strcmp(tok, "fstrace"))
-                    blog("%s: not in this build (WIIU_FSRAW=0)", tok);
-#endif
                 else if (!strcmp(tok, "ioprio"))
                     io_prio = atoi(eq);
                 else if (!strcmp(tok, "wdcore"))

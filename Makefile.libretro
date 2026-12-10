@@ -443,7 +443,8 @@ else ifneq (,$(filter $(platform),ngc wii wiiu))
 		LIGHTREC_CUSTOM_MAP := 1
 		LIGHTREC_CUSTOM_MAP_OBJ := libpcsxcore/lightrec/mem_wiiu.o
 		LIGHTREC_CODE_INV := 1
-		# USE_ASYNC_GPU/CDROM=1 on the command line: libretro-common rthreads' native Wii U (coreinit) threads
+		NEED_SYSCONF := 1
+		# the GPU and CD-ROM threads (below) on libretro-common rthreads' native Wii U (coreinit) threads
 		WIIU_THREAD_OBJS := frontend/pcsxr-threads.o deps/libretro-common/features/features_cpu.o
 	endif
 	ARCH = powerpc
@@ -462,6 +463,14 @@ else ifneq (,$(filter $(platform),ngc wii wiiu))
 	USE_ASYNC_GPU = 0
 	USE_ASYNC_SPU = 0
 	USE_LIBRETRO_VFS = 0
+	ifeq ($(platform), wiiu)
+		# Aroma: the JIT's code buffer in the codegen area (WIIU_CODEGEN), the GPU and CD-ROM threads, peops and unai
+		# in one binary (BUILTIN_GPU=dual). Console builds crash without the codegen area and the threads.
+		WIIU_CODEGEN ?= 1
+		BUILTIN_GPU = dual
+		USE_ASYNC_CDROM = 1
+		USE_ASYNC_GPU = 1
+	endif
 
 # QNX
 else ifeq ($(platform), qnx)
