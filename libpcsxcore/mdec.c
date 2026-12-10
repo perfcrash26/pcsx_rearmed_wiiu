@@ -475,6 +475,45 @@ void mdecInit(void) {
 	mdec.rl = (u16 *)&psxRegs.ptrs.psxM[0x100000];
 }
 
+// A table half written by the CPU goes into savestates through an unused part of the saved hardware area (after
+// misc.c's misc_save_data at psxH + 0xf000), so the savestate format and version stay the same; states without it
+// load with no table in progress. The area is 0xff outside SaveState/LoadState.
+#define MDEC_SAVE_MAGIC 0x5444434d
+struct mdec_save_data {
+	u32 magic;
+	s32 words, pos, color;
+	u8 table[128];
+};
+#define MDEC_SAVE_DATA ((struct mdec_save_data *)(psxRegs.ptrs.psxH + 0xf100))
+
+// SaveState: before the hardware area is written
+void mdecSaveTable(void) {
+	struct mdec_save_data *s = MDEC_SAVE_DATA;
+	if (!cpu_table_words)
+		return;
+	s->magic = MDEC_SAVE_MAGIC;
+	s->words = cpu_table_words;
+	s->pos = cpu_table_pos;
+	s->color = cpu_table_color;
+	memcpy(s->table, cpu_table, sizeof(cpu_table));
+}
+
+// mdecFreeze: the hardware area is already written or read
+static void mdec_table_freeze(int save) {
+	struct mdec_save_data *s = MDEC_SAVE_DATA;
+	if (!save) {
+		cpu_table_words = 0;
+		if (s->magic == MDEC_SAVE_MAGIC && s->words > 0 && s->words <= 32 && s->pos >= 0 && s->pos < s->words &&
+		    s->color >= -1 && s->color <= 1) {
+			cpu_table_words = s->words;
+			cpu_table_pos = s->pos;
+			cpu_table_color = s->color;
+			memcpy(cpu_table, s->table, sizeof(cpu_table));
+		}
+	}
+	memset(s, 0xff, sizeof(*s));
+}
+
 // command register
 void mdecWrite0(u32 data) {
 	if (cpu_table_words) {
@@ -793,6 +832,7 @@ int mdecFreeze(void *f, int Mode) {
 	gzfreeze(&mdec.pending_dma1, sizeof(mdec.pending_dma1));
 	gzfreeze(iq_y, sizeof(iq_y));
 	gzfreeze(iq_uv, sizeof(iq_uv));
+	mdec_table_freeze(Mode);
 
 	return 0;
 }

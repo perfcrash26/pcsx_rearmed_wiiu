@@ -266,8 +266,6 @@ void psxAbortDma2() {
 	psxRegs.gpuIdleAfter = psxRegs.cycle + 32;
 }
 
-static int otc_irq_pending;
-
 void psxDma6(u32 madr, u32 bcr, u32 chcr) {
 	BP_SCOPE(BP_DMA); BC_INC(BC_DMA_XFERS);
 	u32 words, words_max;
@@ -300,7 +298,6 @@ void psxDma6(u32 madr, u32 bcr, u32 chcr) {
 		// halted: CHCR shows the transfer finished at once, the interrupt comes a little later (hw)
 		psxRegs.cycle += words;
 		HW_DMA6_CHCR &= SWAP32(~0x11000000);
-		otc_irq_pending = 1;
 		set_event(PSXINT_GPUOTCDMA, 16);
 		return;
 	}
@@ -313,11 +310,10 @@ void psxDma6(u32 madr, u32 bcr, u32 chcr) {
 	DMA_INTERRUPT(6);
 }
 
+// only psxDma6's OTC path schedules this event, so it always means "DMA6 done"; no flag to lose in a savestate.
+// CHCR is cleared here too: a state saved inside the OTC window by an upstream build still has it busy
 void gpuotcInterrupt()
 {
-	if (otc_irq_pending)
-	{
-		otc_irq_pending = 0;
-		DMA_INTERRUPT(6);
-	}
+	HW_DMA6_CHCR &= SWAP32(~0x11000000);
+	DMA_INTERRUPT(6);
 }

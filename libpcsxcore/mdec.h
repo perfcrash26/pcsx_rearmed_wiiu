@@ -39,6 +39,7 @@ void psxDma1(u32 madr, u32 bcr, u32 chcr);
 void mdec0Interrupt();
 void mdec1Interrupt();
 int mdecFreeze(void *f, int Mode);
+void mdecSaveTable(void);
 
 #ifdef __cplusplus
 }

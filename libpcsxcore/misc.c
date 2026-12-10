@@ -810,6 +810,7 @@ int SaveState(const char *file) {
 	misc->CdromFrontendId = CdromFrontendId;
 	misc->save_counter = ++save_counter;
 	memset(misc->reserved, 0, sizeof(misc->reserved));
+	mdecSaveTable();
 
 	psxCpu->Notify(R3000ACPU_NOTIFY_BEFORE_SAVE, NULL);
 
