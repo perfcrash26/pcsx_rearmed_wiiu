@@ -1,34 +1,36 @@
-# PCSX ReARMed Upscaled: how it's fast, and what's next
+# PCSX ReARMed Upscaled: design
+
+The Wii U has three PowerPC 750 cores at 1.24 GHz and a GX2 GPU, and no SIMD. PCSX ReARMed already ran there as a
+RetroArch core on one core. This build recompiles under Aroma, spreads the work over all three cores, and shows
+frames through GX2.
+
+## Layout
+
+| Core | Work |
+|---|---|
+| 1 | emulation: Lightrec-compiled MIPS, GTE, SPU, timers, DMA; CD reads run ahead on a background thread |
+| 2 | GPU emulation: unai draws the command lists into VRAM (the even lines with split rendering) |
+| 0 | display: GX2 thread; the odd lines of each frame with split rendering |
 
 ## Optimizations
 
-What makes the Wii U build fast:
+| Area | What | Gain |
+|---|---|---|
+| Recompiler | Lightrec code buffer in the system's code area (upstream's layout hung under Aroma) | Tekken 3 74% → 148% |
+| GPU thread | GPU emulation off the emulation core | about +28% |
+| Split rendering | each frame drawn by two threads, odd and even lines | Tekken 3 +22%, Spyro +20% |
+| Frame handoff | flips taken on the GPU thread, copied by the GPU, delayed with catch-up | +7–19% |
+| Audio | AX hardware, its clock paces the emulation | 0.4% CPU, no dropouts |
+| Deferred compiles | past a per-frame limit, new code is interpreted and compiled in the pacing wait | Tekken 3 worst frame 239 → 48 ms |
+| Disc reads | below Aroma's file redirection, which could spin forever | Omega Boost freeze fixed |
 
-- **The recompiler under Aroma.** Lightrec translates PlayStation MIPS code to PowerPC. Upstream's Wii U memory
-  layout hung right after a game loaded under Aroma; the code buffer now lives in the system's code-generation
-  area, and the interpreter-only 74% in Tekken 3 became 148% before any other change.
-- **Three cores.** The emulated CPU runs on core 1; GPU emulation runs on its own thread on core 2 (about +28%),
-  and the unai renderer can split each frame's drawing with core 0 (Tekken 3 +22%, Spyro +20%). The GX2 display
-  thread runs on core 0, and CD reads run ahead on a background thread.
-- **Frame handoff without waits.** Each flip is copied for the display by the GPU, taken on the GPU thread at its
-  place in the command stream, with delayed flips and catch-up: +7–19% depending on the game, and the display
-  always gets the finished frame.
-- **Audio paces the emulation.** Sound goes out through the console's AX audio hardware (about 0.4% CPU), and its
-  clock paces the emulation, so there are no dropouts at full speed.
-- **Fewer stutters from new code.** When a game loads a lot of new code at once, compiles beyond a per-frame limit
-  are interpreted and compiled later, in the time the audio pacing would otherwise wait: Tekken 3's worst frame
-  went from 239 ms to 48 ms.
-- **Disc reads below Aroma's file layer.** Game files are read below Aroma's file redirection, which could spin
-  forever in the middle of a read and freeze the console (Omega Boost froze in 8 of 8 runs before this change).
+Overall, first working build to Exp1 (uncapped, one gameplay scene): Tekken 3 148% → 228%, Spyro 287% → 535%,
+Gran Turismo 2 274% → 379%, Final Fantasy VII 384% → 495%.
 
-Overall, from the first working build to all changes on (uncapped, on the console, one gameplay scene per game):
-Tekken 3 148% → 228%, Spyro 287% → 535%, Gran Turismo 2 274% → 379%, Final Fantasy VII 384% → 495%. The
-[benches](BENCHES-WiiU.md) run longer paths that include loading and menus, so their numbers are lower.
+## Next
 
-## Future work
-
-1. **Stutter from new code** — a time budget per frame for recompiles instead of a count, so a few large blocks
-   can't take 20–50 ms in one frame (Omega Boost's launch scenes).
-2. **CD read-ahead for `.ccd`/`.img` images with subchannel data** (Tony Hawk's Pro Skater 2's pauses).
-3. **Tekken 3's display waits** in its 480-line interlaced mode.
-4. **Features** — button remapping, fast-forward, a higher internal resolution, more gun games.
+1. Upscaling: 2x in 240-line modes, 1.5x in 480-line modes. The ARM-only enhanced renderer needs a big-endian port,
+   or a GX2 renderer.
+2. Recompile time budget per frame, instead of a count (Omega Boost's launch stutter).
+3. CD read-ahead for `.ccd`/`.img` images with subchannel data.
+4. Button remapping, fast-forward, more gun games.

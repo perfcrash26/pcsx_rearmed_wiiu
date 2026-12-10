@@ -1,14 +1,14 @@
 # PCSX ReARMed Upscaled: benches
 
-Speed measured on a Wii U with an automated benchmark build (not part of this repository), with the default
-settings (`split` off). Each game runs a scripted path into gameplay with frame pacing off, so it runs as fast as
-it can; 100% = PlayStation speed. In normal play the speed is held at 100%.
-
-- Known problems per game: [KNOWN-ISSUES-WiiU.md](KNOWN-ISSUES-WiiU.md)
+Measured on a Wii U with the diag build's benchmark app: a scripted path into gameplay, frame pacing off, default
+settings, unai renderer. 100% = PlayStation speed; in normal play the speed is held at 100%. Each run is 1.5 to 5
+minutes of emulated time, loading included.
 
 ## r26-Exp1
 
-| Game | Speed (uncapped) | Notes |
+Split rendering off (the Exp1 default).
+
+| Game | Speed | Notes |
 |---|---|---|
 | Final Fantasy IX | 516% | |
 | Final Fantasy VII | 481% | |
@@ -23,6 +23,4 @@ it can; 100% = PlayStation speed. In normal play the speed is held at 100%.
 | Crash Team Racing | 303% | |
 | Gran Turismo 2 (Arcade) | 271% | |
 | Gran Turismo 2 (Simulation) | 247% | |
-| Tekken 3 | 146% | the slowest game tested; full speed with little to spare |
-
-Each run is 1.5 to 5 minutes of emulated time, including the game's loading; measured with the unai renderer.
+| Tekken 3 | 146% | slowest tested |
