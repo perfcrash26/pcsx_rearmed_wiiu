@@ -20,7 +20,8 @@
  *
  * config.txt (key=value):
  *   opt.<core option>=<value>; gpu=unai|peops; analog=1 (player 1 DualShock); pad1..pad4=standard|dualshock|analog;
- *   padmap=shared|separate (controller 1 is player 1 with the GamePad, or player 2); rumble=0|1; filter=bilinear|nearest|dedither|xbr|xbr_hi|raa
+ *   padmap=shared|separate (controller 1 is player 1 with the GamePad, or player 2); rumble=on|off (or 1|0);
+ *   filter=bilinear|nearest|dedither|xbr|xbr_hi|raa
  *   flip=0|3 (default 3: delayed flip), defer=<n> (deferred JIT compiles per frame, default 5), split=1 (unai on two
  *   GPU threads), snap=0|1 (default 1: flips taken on the GPU thread, so the display gets the finished frame; snap=0
  *   takes them on the emu thread and can hand over the previous frame), gpucopy=0 (CPU copy at flip), fsraw=0|1
@@ -28,9 +29,8 @@
  *   gun=auto|off|guncon|justifier (light guns on ports 1-2; auto: gun games by disc serial, gun_db.c), gun_swap=on
  *   (swap guns 1 and 2), gun_cross=off (no crosshair for Wii Remote aim), gun_bar=auto|both|tv|gamepad (the
  *   sensor bars on during gun games, the TV bar and the GamePad's IR lights; auto: both, TV only while the GamePad
- *   is a touch gun next to a Remote); see gun.c. A Wii Remote
- *   without a Pro or Classic Controller is never a pad: a light gun in gun games, and it works the menus (D-pad,
- *   A, B, HOME).
+ *   is a touch gun next to a Remote); see gun.c. A Wii Remote without a Pro or Classic Controller is never a pad:
+ *   a light gun in gun games, and it works the menus (D-pad, A, B, HOME).
  *
  * Diag builds (WIIU_DIAG=1, "Exp# diag"; everything below is compiled out of the plain "Exp#" build): the log also
  * goes out over UDP, a wuhb can bundle fs:/vol/content/player-defaults.txt (read before config.txt), games are also
@@ -228,6 +228,8 @@ static int player_idle_compile(void)
 	return lightrec_plugin_idle_compile(1);
 }
 extern int gpulib_split(int on) __attribute__((weak));
+extern int gpu_dual_unai __attribute__((weak));	/* renderer_dual.c: unai or peops for the next game */
+extern int gpu_async_flip_mode __attribute__((weak));	/* gpu_async.c: flip=0|3 */
 /* disc image reads: fsraw=1 (default) reads below Aroma's file system hooks (fsraw_wiiu.c: Aroma's IO thread can
  * hang a core mid-read); preload=1 reads the whole image into RAM at load instead (backup: ~27 s per 580 MB) */
 #include "fsraw_wiiu.h"
@@ -985,9 +987,6 @@ static void exit_handler(void)
 		OSSleepTicks(OSMillisecondsToTicks(100));
 	WHBProcShutdown();
 }
-
-extern int gpu_dual_unai __attribute__((weak));
-extern int gpu_async_flip_mode __attribute__((weak));
 
 /* ---- save states: saves/<game file name>.state (slot 1), .state2 .. .state4; hold - and press L / R: slot 1 ---- */
 static char state_base[400];
