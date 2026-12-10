@@ -1224,7 +1224,7 @@ int main(int argc, char **argv)
             int save_present = present_on, save_sampler = sampler_on, save_pace = pace_on, save_opts = n_opts, save_audio = audio_on, save_shots = shots_on;
             int run_prof = prof_default, run_unai = 0, run_flip = 0, run_zcs = 1, run_zcheck = 0;
             int run_snap = 0, run_hostraw = 0;
-            int run_gpucopy = 1;
+            int run_gpucopy = 1, run_xferbatch = 0;
             int run_split = 0;
             int run_pcdump = 0;
             int run_psxout = 0;
@@ -1292,6 +1292,8 @@ int main(int argc, char **argv)
                     run_idlecomp = atoi(eq);
                 else if (!strcmp(tok, "gpucopy"))
                     run_gpucopy = atoi(eq);
+                else if (!strcmp(tok, "xferbatch"))
+                    run_xferbatch = atoi(eq);
                 else if (!strcmp(tok, "chaos"))
                     run_chaos = atoi(eq);
                 else if (!strcmp(tok, "stalltest"))
@@ -1373,6 +1375,10 @@ int main(int argc, char **argv)
             (void)run_gpucopy;
             pl_vout_raw_cb = run_hostraw || run_snap ? bench_raw_vout : NULL;
 #endif
+            if (&gpulib_xfer_batch) {	/* piecewise CPU-to-VRAM transfers gathered into one upload (gpu.c) */
+                gpulib_xfer_batch = run_xferbatch;
+                gpulib_xfer_batched = 0;
+            }
             /* snapshot flips only when the frontend takes every flip itself (else gpulib would read VRAM unsynced) */
             snap_on = run_snap && pl_vout_raw_cb && &gpulib_snap_mode && &gpu_async_snap_cb && gpulib_queue_snap;
             if (&gpulib_snap_mode)
@@ -1447,6 +1453,10 @@ int main(int argc, char **argv)
                      gpu_async_split_stats[1], gpu_async_split_stats[2], gpu_async_split_stats[3]);
             if (&gpu_async_snaps)
                 gpu_async_snaps = 0;
+            if (&gpulib_xfer_batch && gpulib_xfer_batch) {
+                blog("xferbatch %s batched=%u", labels[i], gpulib_xfer_batched);
+                gpulib_xfer_batch = 0;
+            }
             pl_vout_raw_cb = NULL;
             if (&gpulib_snap_mode)
                 gpulib_snap_mode = 0;

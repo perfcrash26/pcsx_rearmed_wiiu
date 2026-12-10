@@ -31,6 +31,7 @@ struct psx_gpu gpu;
 static noinline int do_cmd_buffer(struct psx_gpu *gpu, uint32_t *data, int count,
     int *cycles_sum, int *cycles_last);
 static noinline void finish_vram_transfer(struct psx_gpu *gpu, int is_read, int is_async);
+static void xb_flush(struct psx_gpu *gpu);
 
 static void sync_renderer(struct psx_gpu *gpu)
 {
@@ -65,6 +66,7 @@ static noinline void do_cmd_reset(struct psx_gpu *gpu)
   }
   gpu->cmd_len = 0;
 
+  xb_flush(gpu);
   if (unlikely(gpu->dma.h > 0))
     finish_vram_transfer(gpu, gpu->dma_start.is_read, 0);
   gpu->dma.h = 0;
@@ -529,7 +531,62 @@ void cpy_mask(uint16_t *dst, const uint16_t *src, int l, uint32_t r6)
   }
 }
 
+#if defined(USE_ASYNC_GPU) && defined(WIIU_DIAG)
+static int do_vram_io_core(struct psx_gpu *gpu, uint32_t *data, int count, int is_read);
+
+/* gpulib_xfer_batch (experimental frontend switch, diag builds with the async GPU only): a CPU-to-VRAM transfer
+ * that arrives in pieces (GP0 data port writes a few words at a time: SotN, Ehrgeiz) is gathered here and queued
+ * to the GPU thread as one upload when complete, instead of a full GPU sync at its first piece. Safe because
+ * nothing can come between the pieces: the GPU takes no other GP0 command until the transfer ends, and VRAM can't
+ * be read meanwhile. Whatever ends or exposes a transfer early (reset, a new transfer, a save state) writes the
+ * gathered words first (xb_flush). */
+int gpulib_xfer_batch;
+unsigned int gpulib_xfer_batched;	/* transfers gathered and sent as one */
+static uint32_t xb_buf[AGPU_DMA_MAX];
+static int xb_words, xb_need;	/* gathered / total words; xb_need 0: not gathering */
+
+static void xb_flush(struct psx_gpu *gpu)
+{
+  int n = xb_words;
+  if (!xb_need)
+    return;
+  xb_need = xb_words = 0;
+  if (n)
+    do_vram_io_core(gpu, xb_buf, n, 0);
+}
+
 static int do_vram_io(struct psx_gpu *gpu, uint32_t *data, int count, int is_read)
+{
+  if (gpulib_xfer_batch && !is_read && gpu_async_enabled(gpu)) {
+    int take;
+    if (!xb_need && gpu->dma.offset == 0 && gpu->dma.h == gpu->dma_start.h && gpu->dma.y == gpu->dma_start.y) {
+      int need = (gpu->dma.w * gpu->dma.h + 1) / 2;
+      if (count < need && need <= AGPU_DMA_MAX && !((gpu->dma.w * gpu->dma.h) & 1))
+        xb_need = need, xb_words = 0;	/* a transfer starting with less than all of it: gather */
+    }
+    if (xb_need) {
+      take = xb_need - xb_words;
+      if (take > count)
+        take = count;
+      memcpy(xb_buf + xb_words, data, take * 4);
+      xb_words += take;
+      if (xb_words == xb_need) {	/* complete: one whole transfer, queued if the GPU thread can take it */
+        int n = xb_words;
+        gpulib_xfer_batched++;
+        xb_need = xb_words = 0;
+        do_vram_io_core(gpu, xb_buf, n, 0);
+      }
+      return take;
+    }
+  }
+  return do_vram_io_core(gpu, data, count, is_read);
+}
+#else
+static void xb_flush(struct psx_gpu *gpu) { (void)gpu; }
+#define do_vram_io_core do_vram_io	/* no batching: the transfer code is do_vram_io itself */
+#endif
+
+static int do_vram_io_core(struct psx_gpu *gpu, uint32_t *data, int count, int is_read)
 {
   int count_initial = count;
   uint32_t r6 = gpu->ex_regs[6] & 3;
@@ -603,6 +660,7 @@ static int do_vram_io(struct psx_gpu *gpu, uint32_t *data, int count, int is_rea
 static noinline void start_vram_transfer(struct psx_gpu *gpu, uint32_t pos_word,
   uint32_t size_word, int is_read)
 {
+  xb_flush(gpu);
   if (gpu->dma.h)
     log_anomaly(gpu, "start_vram_transfer while old unfinished\n");
 
@@ -1153,6 +1211,7 @@ long GPUfreeze(uint32_t type, GPUFreeze_t *freeze, uint16_t **vram_ptr)
         flush_cmd_buffer(&gpu);
         sync_ecmds_status_bits(&gpu);
       }
+      xb_flush(&gpu);	/* a gathered transfer's words into VRAM, so the state's transfer position is right */
 
       sync_renderer(&gpu);
       memcpy(freeze->ulControl, gpu.regs, sizeof(gpu.regs));
@@ -1160,6 +1219,7 @@ long GPUfreeze(uint32_t type, GPUFreeze_t *freeze, uint16_t **vram_ptr)
       freeze->ulStatus = gpu.status;
       break;
     case 0: // load
+      xb_flush(&gpu);	/* before the load: the loaded VRAM replaces what it writes */
       sync_renderer(&gpu);
       //memcpy(gpu.regs, freeze->ulControl, sizeof(gpu.regs));
       memcpy(gpu.ex_regs, freeze->ulControl + 0xe0, sizeof(gpu.ex_regs));

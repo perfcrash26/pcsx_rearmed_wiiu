@@ -40,7 +40,8 @@
  *   exit_frames=<n> (then quit; logs CEMU_RUN_DONE), test_save=<frame> / test_load=<frame> (save / load a state),
  *   test_hold=<n> (stop at frame n, show it with each filter for test_filter_ms, default 4000, logging
  *   "FILTER <k> <name>"; then quit), test_toggle=<n> (at frame n, step the filter and toggle dithering as the
- *   combos do, logs "FILTER 0 toggle"), test_rumble=<n> (player 1 strong motor on at frame n, off a second later)
+ *   combos do, logs "FILTER 0 toggle"), test_rumble=<n> (player 1 strong motor on at frame n, off a second later),
+ *   xferbatch=1 (experimental: CPU-to-VRAM transfers sent in pieces are queued as one upload, gpu.c)
  */
 #include <stdarg.h>
 #include <stdint.h>
@@ -240,6 +241,8 @@ static int cfg_autostart = 0, cfg_exit_frames = 0;
 static char cfg_test_input[300], cfg_autostart_name[100];	/* test_input=<file>: scripted buttons and screenshots, see script_feed */
 static int cfg_test_save = 0, cfg_test_load = 0;	/* test: save a state at frame N, load it at frame M */
 static int cfg_test_hold = 0, cfg_test_filter_ms = 4000, cfg_test_toggle = 0, cfg_test_rumble = 0;
+extern int gpulib_xfer_batch __attribute__((weak));	/* xferbatch=1, experimental (gpu.c) */
+static int cfg_xferbatch;
 #endif
 static char cfg_overrides[MAX_OPTS][2][64];
 static int n_overrides;
@@ -305,6 +308,8 @@ static void read_config_file(const char *path)
 		else if (!strcmp(buf, "filter"))
 			present_filter = present_filter_parse(eq);
 #ifdef WIIU_DIAG
+		else if (!strcmp(buf, "xferbatch"))
+			cfg_xferbatch = atoi(eq);
 		else if (!strcmp(buf, "autostart"))
 			cfg_autostart = atoi(eq);
 		else if (!strcmp(buf, "exit_frames"))
@@ -1187,6 +1192,10 @@ int main(int argc, char **argv)
 		gpulib_snap_mode = cfg_snap && gx2 && gpulib_queue_snap;
 	if (&lightrec_defer_max)
 		lightrec_defer_max = cfg_defer;
+#ifdef WIIU_DIAG
+	if (&gpulib_xfer_batch)
+		gpulib_xfer_batch = cfg_xferbatch;
+#endif
 	audio_ax_idle = cfg_defer && lightrec_plugin_idle_compile ? player_idle_compile : NULL;
 	{
 		const char *b = strrchr(games[g], '/');

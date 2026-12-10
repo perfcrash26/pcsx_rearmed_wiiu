@@ -65,6 +65,9 @@ extern int gpulib_queue_snap(int ofs, int w, int h, int sstride, int flags) __at
 extern void gpulib_sync(void) __attribute__((weak));
 extern void (*gpu_async_snap_cb)(const void *vram, int ofs, int w, int h, int sstride, int flags) __attribute__((weak));
 extern unsigned int gpu_async_snaps __attribute__((weak));
+/* piecewise CPU-to-VRAM transfers gathered into one queued upload (gpu.c) */
+extern int gpulib_xfer_batch __attribute__((weak));
+extern unsigned int gpulib_xfer_batched __attribute__((weak));
 extern int gpulib_flip_same_buffer(void) __attribute__((weak));
 extern int gpulib_draw_to_display(void) __attribute__((weak));
 extern unsigned wiiu_codegen_switches(void) __attribute__((weak));	/* codegen_wiiu.c: RW/RX switches */
