@@ -4,36 +4,37 @@ Measured on a Wii U with the diag build's benchmark app: a scripted path into ga
 settings, unai renderer. 100% = PlayStation speed; in normal play the speed is held at 100%. Each run is 1.5 to 5
 minutes of emulated time, loading included.
 
-## r26-Exp2 diag
+## r26-Exp2
 
-The 23-game battery (2026-12-10) on the Exp2 diag build, split rendering on. Same method; the runs are
-1 to 8 minutes of emulated time and differ from the Exp1 runs, so compare games within a table, not across them.
+23 games (2026-12-10), the Exp2 code built as the diag build (the plain build has no benchmark app), split
+rendering on. Same method; the runs are 1 to 8 minutes of emulated time and differ from the Exp1 runs, so
+compare games within a table, not across them.
 
 | Game | Speed |
 |---|---|
-| Final Fantasy IX | 638% |
-| Final Fantasy VII | 615% |
-| Judge Dredd | 595% |
-| Omega Boost | 574% |
-| Metal Gear Solid | 553% |
-| Final Fantasy VIII | 553% |
-| Quake II | 528% |
-| Crash Bandicoot | 512% |
-| Castlevania: Symphony of the Night | 510% |
-| G-Darius | 481% |
-| Spyro the Dragon | 466% |
-| Marvel vs. Capcom | 464% |
-| Tony Hawk's Pro Skater 2 | 434% |
-| Crash Team Racing | 415% |
-| Silent Hill | 412% |
-| Driver 2 | 411% |
-| Ridge Racer | 408% |
-| Gran Turismo 2 (Arcade) | 379% |
-| R4: Ridge Racer Type 4 | 363% |
-| Gran Turismo 2 (Simulation) | 297% |
-| Ehrgeiz | 249% |
-| Tekken 3 | 231% |
-| Tobal 2 | 213% |
+| Final Fantasy IX | 645% |
+| Final Fantasy VII | 622% |
+| Judge Dredd | 613% |
+| Omega Boost | 594% |
+| Metal Gear Solid | 558% |
+| Final Fantasy VIII | 558% |
+| Quake II | 527% |
+| Crash Bandicoot | 521% |
+| Castlevania: Symphony of the Night | 515% |
+| G-Darius | 490% |
+| Spyro the Dragon | 469% |
+| Marvel vs. Capcom | 468% |
+| Tony Hawk's Pro Skater 2 | 459% |
+| Crash Team Racing | 420% |
+| Driver 2 | 416% |
+| Silent Hill | 414% |
+| Ridge Racer | 411% |
+| Gran Turismo 2 (Arcade) | 387% |
+| R4: Ridge Racer Type 4 | 367% |
+| Gran Turismo 2 (Simulation) | 299% |
+| Ehrgeiz | 252% |
+| Tekken 3 | 226% |
+| Tobal 2 | 219% |
 
 ## r26-Exp1
 

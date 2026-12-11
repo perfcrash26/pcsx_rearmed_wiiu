@@ -2,7 +2,7 @@
 
 Latest first. Speeds: [BENCHES-WiiU.md](BENCHES-WiiU.md). Issues: [KNOWN-ISSUES-WiiU.md](KNOWN-ISSUES-WiiU.md).
 
-## r26-Exp2 (in preparation; current: Exp2 diag)
+## r26-Exp2
 
 - Name: PCSX ReARMed Upscaled, with upstream's PCSX icon.
 - Based on upstream master 017d2fef (2026-12-07): CD-ROM seek and reset fixes, PBP fixes, save states keep a memory

@@ -2,6 +2,12 @@
 
 Latest first.
 
+## r26-Exp2
+
+- **Not yet tested on a console:** save and load state in this build (they work in Cemu, and worked on the
+  console in r26-Exp1).
+- The r26-Exp1 issues below still apply, except where the build notes say fixed.
+
 ## r26-Exp1
 
 - **No upscaling yet:** native resolution only.

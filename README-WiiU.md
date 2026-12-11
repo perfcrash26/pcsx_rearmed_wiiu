@@ -7,11 +7,11 @@ NOTICE DO NOT REMOVE:  There are NO plans to ship a "release".  While this exper
 This project only exists because of the work of the PCSX ReARMed developers and everyone before them, the Wii U
 RetroArch ports, the wut toolchain and the Wii U homebrew community.
 
-**Version r26-Exp2 diag** (in preparation; based on PCSX ReARMed r26 + upstream master 017d2fef, 2026-12-07).
+**Version r26-Exp2** (based on PCSX ReARMed r26 + upstream master 017d2fef, 2026-12-07).
 
 See: AI / Claude Disclosure below
 
-## Status as of r26-Exp2 diag
+## Status as of r26-Exp2
 
 Every game tested runs at full speed with sound, at native resolution, with split rendering on (two GPU threads).
 Upscaling is not built yet. See [benches](wiiu/BENCHES-WiiU.md).
